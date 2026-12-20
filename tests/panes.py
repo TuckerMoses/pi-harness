@@ -44,6 +44,8 @@ if __name__ == '__main__':
     os.environ['PIH_RUNTIME'] = Path(lookup).read_text().split('export PIH_RUNTIME=')[1].splitlines()[0]
     sys.path.insert(0, str(src))
     from test_native import RUNTIME, Probe, stage
+    release = threading.Event()
+    (home / 'fixture.txt').write_text('EVIDENCE_OK')
 
     class Capture(Probe):
         def do_POST(self):
@@ -61,8 +63,14 @@ if __name__ == '__main__':
             call = None
             if len(server.history) == 1:
                 call = 'subagent', {'name': 'Scout', 'agent': 'scout', 'task': 'TRACE_PARITY'}
-            if model == 'gpt-6-luna' and 'OWNER_TO_SCOUT' in text and 'subagent_done' in tools:
-                if sum(m == model for m, _, _ in server.history) == 2:
+            if model == 'gpt-6-luna':
+                if 'OWNER_TO_SCOUT' not in text:
+                    # Hold a real in-flight request until the operator sends a steer.
+                    release.wait(12)
+                    call = 'read', {'path': 'fixture.txt'}
+                elif 'SCOUT_REPORT' in text and sum(m == model for m, _, _ in server.history) == 3:
+                    # The host asks for completion after the text report. A bare done
+                    # before any assistant text closed a pane with no report.
                     call = 'subagent_done', {}
             try:
                 self.respond(req, call, 'SCOUT_REPORT' if model == 'gpt-6-luna' else 'ACK')
@@ -94,12 +102,15 @@ if __name__ == '__main__':
             herdr('agent', 'start', 'mainprobe', '--kind', 'pi', '--pane', pane)
             herdr('agent', 'prompt', 'mainprobe', 'Coordinate the project. PARENT_PRIVATE')
             child = wait(lambda: next((p['pane_id'] for p in panes() if p['pane_id'] != pane and
-                                      p.get('agent_status') == 'idle' and any(
+                                      p.get('agent_status') == 'working' and any(
                                           m == 'gpt-6-luna' for m, _, _ in server.history)), None))
             herdr('agent', 'prompt', child, 'OWNER_TO_SCOUT')
+            time.sleep(.6)
+            release.set()
             wait(lambda: any('SCOUT_REPORT' in flags and m == 'gpt-6.3-astra' for m, _, flags in server.history))
             workers = [(tools, flags) for m, tools, flags in server.history if m == 'gpt-6-luna']
-            assert any('OWNER_TO_SCOUT' in flags for _, flags in workers)
+            assert 'OWNER_TO_SCOUT' not in workers[0][1] and 'OWNER_TO_SCOUT' in workers[1][1]
+            assert all('OWNER_TO_SCOUT' not in flags for m, _, flags in server.history if m == 'gpt-6.3-astra')
             assert all('PARENT_PRIVATE' not in flags and 'SHARED_CONTRACT' in flags and 'Locate evidence' in flags
                        and set(tools) == {'read', 'grep', 'ls', 'find', 'caller_ping', 'subagent_done'}
                        for tools, flags in workers)
@@ -109,4 +120,5 @@ if __name__ == '__main__':
                 print(herdr('pane', 'read', item['pane_id'], '--source', 'recent-unwrapped', '--lines', '40', raw=True)[-1700:])
             raise
         finally:
+            release.set()
             server.shutdown()

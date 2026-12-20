@@ -152,13 +152,13 @@ Use native grep for a known literal. This test does not measure context retrieva
 
 | Behavior | pi-subagents 0.90.0 | pi-herdr-agents 3.12.1 + Maestro 0.1.2 |
 | --- | --- | --- |
-| Owner reaches worker without lead inference | `/subagents-steer` while working; native and legacy RPC controls passed | ordinary prompt to the child's idle Pi pane passed |
+| Owner reaches worker without lead inference | `/subagents-steer` while working; native and legacy RPC controls passed | ordinary prompts to idle **and working** child panes passed |
 | Lead sees Scout result | yes | yes, after child completion |
 | Scout sees shared instructions, not private lead text | yes | yes |
 | Scout tool surface | read, ls, find, grep | same plus caller_ping and subagent_done; no shell, edits or recursive spawn |
 | Dependency | portable headless worker | actual isolated Herdr 0.9.5 server and interactive Pi terminals |
 
-`tests/test_steering.py` and `tests/panes.py` test different operator paths. The Herdr fixture observed three parent and three child requests, including one after the completion call; don't assume completion is free. The package's `/subagent scout TASK` convenience command asked the lead model to launch the child, not a direct shell dispatch. No sibling chat, cost advantage, quality ranking, persistent-child restart or interrupted-write recovery was established. Keep the portable backend by default; opt into Herdr for direct terminal work. No unchanged single-role inference benchmarks rerun.
+`tests/test_steering.py` and `tests/panes.py` test different operator paths. The idle Herdr fixture observed three parent and three child requests. With the worker's first request held in flight, a direct prompt appeared on its next request without appearing in the parent. That path used three parent and four worker requests (including a completion nudge and a request after `subagent_done`). A negative control that called `subagent_done` without first writing assistant text returned “Sub-agent exited without output”. Require the report before completion. These are scripted request counts, not billing measurements. The package's `/subagent scout TASK` convenience command asked the lead model to launch the child, not a direct shell dispatch. No sibling chat, cost advantage, quality ranking, persistent-child restart or interrupted-write recovery was established. Keep the portable backend by default; opt into Herdr for direct terminal work. No unchanged single-role inference benchmarks rerun.
 
 ### Completed-task compression and prompt cache (2026-12-20)
 

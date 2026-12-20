@@ -48,6 +48,7 @@ let
       ${lib.optionalString guidance "Use ls and read on ${guide}/guides for relevant offline modern-web-guidance documents (e.g. accessibility/accessibility.md). Ask the coordinator for a blind preview review; do not give the reviewer the expected route."}
       ${lib.optionalString (guidance && frontendDesign != null) "For design work, read the operator's frontend-design guide at ${frontendDesign}."}
       Do not delegate further. Escalate missing permissions. Report checks, evidence and residual risks.
+      ${lib.optionalString panes "Write the final report as assistant text BEFORE invoking subagent_done. A bare completion call can send an empty result. Stop for direct operator feedback when requested."}
     '';
   json = name: value: pkgs.writeText name (builtins.toJSON value);
   settings = json "team-settings.json" {
