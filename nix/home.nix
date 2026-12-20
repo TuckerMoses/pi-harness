@@ -16,7 +16,11 @@ let
   project = import ./team.nix { inherit pkgs extensions references frontendDesign panes capture recovery; project = true; };
   pih = import ./runtime.nix (runtime // { inherit team project frontendDesign; }
     // lib.optionalAttrs cfg.browser.enable { inherit preview; });
-  native = import ./native.nix { inherit pkgs extensions panes capture recovery; runtime = pih.runtime; };
+  native = import ./native.nix {
+    inherit pkgs extensions panes capture recovery;
+    runtime = pih.runtime;
+    bridge = if cfg.native.fable then runtime.bridge else null;
+  };
   referenceList = lib.optionalString (references != {}) (''
 
       Read these documents with the read tool when called for by the instructions above:
@@ -39,6 +43,7 @@ in {
       description = "Advisory Claude usage thresholds in percent. Does not enable inference.";
     };
     native.enable = lib.mkEnableOption "managed roles and automatic routing in ordinary Pi (requires reviewed settings)";
+    native.fable = lib.mkEnableOption "explicit Fable selection in direct sessions (requires Claude Max/Ultra with extra usage disabled)";
     native.capture = lib.mkEnableOption "bounded previews and branch-local paging for oversized native results in direct shell roles";
     native.recovery = lib.mkEnableOption "branch-local reminders and recall after ordinary Pi compaction";
     native.backend = lib.mkOption {
@@ -80,8 +85,8 @@ in {
       assertion = !(cfg.team.enable || cfg.project.enable) || cfg.team.instructions != "";
       message = "Managed profiles require explicit shared instructions via team.instructions.";
     } {
-      assertion = !(capture || recovery) || cfg.native.enable;
-      message = "Capture and recovery require native roles.";
+      assertion = !(capture || recovery || cfg.native.fable) || cfg.native.enable;
+      message = "Capture, recovery and Fable require native roles.";
     } {
       assertion = !panes || (cfg.native.enable && !cfg.project.enable);
       message = "Herdr requires native roles without the legacy project profile.";

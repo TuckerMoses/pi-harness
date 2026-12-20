@@ -24,7 +24,7 @@ class Local(Probe):
         self.respond(req, call, 'RESULT-' + req['model'])
 
 
-def stage(home, port, approved=False, baseline=False):
+def stage(home, port, approved=False, baseline=False, fable=False):
     agent = home / '.pi/agent'
     ext = agent / 'extensions/pi-harness'
     ext.mkdir(parents=True)
@@ -43,11 +43,12 @@ def stage(home, port, approved=False, baseline=False):
     shutil.copy(policy / 'settings.json', agent)
     (agent / 'models.json').write_text(json.dumps({'providers': {'openai': {
         'api': 'openai-completions', 'apiKey': 'offline', 'baseUrl': f'http://127.0.0.1:{port}/v1',
-        'models': [{'id': ident, 'reasoning': True, 'api': 'openai-completions'}
+        'models': [{'id': ident, 'reasoning': True, 'api': 'openai-completions', 'contextWindow': 272000}
                    for ident in ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna']],
     }}}))
     # Only the disposable copy allows loopback models.json and fixture key instead of OAuth.
-    source = (Path(os.environ['TEST_BASELINE' if baseline else 'TEST_NATIVE']) / 'index.ts').read_text()
+    package = 'TEST_FABLE_NATIVE' if fable else 'TEST_BASELINE' if baseline else 'TEST_NATIVE'
+    source = (Path(os.environ[package]) / 'index.ts').read_text()
     lookup = source.split("execFileSync('")[1].split("'")[0]
     code = Path(lookup).read_text()
     orig = Path(code.split()[-1])
@@ -79,7 +80,8 @@ class Native(unittest.TestCase):
         threading.Thread(target=self.s.serve_forever, daemon=True).start()
         self.addCleanup(self.s.shutdown)
         self.agent = stage(self.home, self.s.server_port, approved=True,
-                           baseline=self._testMethodName == 'test_context_baseline')
+                           baseline=self._testMethodName == 'test_context_baseline',
+                           fable=self._testMethodName == 'test_native_fable')
 
     def pi(self, *args, prompt='review the parser', deny=False):
         before = len(self.s.requests)
@@ -163,9 +165,81 @@ class Native(unittest.TestCase):
         (self.work / '.pi/settings.json').write_text('{}')
         self.pi('--session', session, deny=True)
 
+    def test_session_overrides(self):
+        settings = self.agent / 'settings.json'
+        defaults = dict(defaultProvider='openai', defaultModel='gpt-6-luna', defaultThinkingLevel='low')
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), **defaults)))
+        self.pi('--model', 'astra', '--thinking', 'medium')
+        path = self.session()
+        self.pi('--session', path)
+        self.pi('--session', path, '--model', 'sol')
+        self.pi('--session', path, '--thinking', 'high')
+        self.pi('--session', path)
+        self.pi('--role', 'tester', '--model', 'openai/gpt-6.3-astra')
+        self.pi('--role', 'tester')
+        self.pi('--role', 'review')
+        self.assertEqual([req['model'] for req in self.s.requests],
+                         ['gpt-6.3-astra'] * 2 + ['gpt-6.2-sol'] * 3 + ['gpt-6.3-astra'] + ['gpt-6.2-sol'] * 2)
+        choices = [e['data']['effort'] for e in map(json.loads, Path(path).read_text().splitlines())
+                   if e.get('customType') == 'pi-harness:selection/v1']
+        self.assertEqual(choices, ['medium', 'medium', 'high'])
+        current = json.loads(settings.read_text())
+        self.assertEqual({k: current[k] for k in defaults}, defaults)
+        self.pi('--role', 'review', '--model', 'gpt-6', deny=True)  # ambiguous Pi fuzzy match
+        self.pi('--role', 'review', '--model', 'sol', '--api-key', 'offline', deny=True)
+
+    def test_native_fable(self):
+        from test_fable import fixture_cli
+        fixture_cli(self.home / '.local/bin/claude', native=True)
+        self.pi(prompt='Review the parser: CONTRACT893')
+        path = self.session()
+
+        def bridge(*options, fail=False):
+            receipt = self.home / 'fixture-launch'
+            receipt.unlink(missing_ok=True)
+            proc = subprocess.run([RUNTIME['pi'], '--mode', 'json', '--session', path, *options, '--', 'continue'],
+                                  env=dict(HOME=str(self.home), TMPDIR=str(self.home), PATH=os.environ['PATH'],
+                                           PI_OFFLINE='1'), cwd=self.work, capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=30)
+            self.assertEqual(len(self.s.requests), 1)  # never silently substitute OpenAI
+            if fail:
+                self.assertFalse(receipt.exists())
+                self.assertIn(b'error', proc.stdout.lower() + proc.stderr.lower())
+                return
+            self.assertTrue(receipt.exists(), (proc.stderr[:800], proc.stdout[-1000:]))
+            self.assertIn(b'fixture', proc.stdout)
+            self.assertEqual(receipt.read_text(), 'high')
+
+        # The guarded Fable route is 200k. A switch must not force automatic
+        # compaction or disclose the history when the smaller window won't fit.
+        copied = self.home / 'too-large.jsonl'
+        entries = list(map(json.loads, Path(path).read_text().splitlines()))
+        last = next(e['message'] for e in reversed(entries) if e.get('message', {}).get('role') == 'assistant')
+        last['usage'].update(input=190000, totalTokens=190010)
+        copied.write_text(''.join(json.dumps(e) + '\n' for e in entries))
+        self.pi('--session', str(copied), '--model', 'fable', deny=True)
+        self.assertFalse((self.home / 'fixture-launch').exists())
+        bridge('--model', 'fable')
+        # The scripted CLI does not append Claude records. Check the bridge's
+        # synthetic import, then exercise its missing-mirror path on restart.
+        mirrors = self.home / '.claude/projects'
+        self.assertTrue(any('CONTRACT893' in p.read_text() for p in mirrors.rglob('*.jsonl')))
+        shutil.rmtree(mirrors)
+        bridge()  # resume latest selection without CLI flags
+        shutil.rmtree(mirrors)
+        (self.home / 'signed-out').touch()
+        bridge(fail=True)
+        back = self.pi('--session', path, '--model', 'sol')
+        self.assertIn('CONTRACT893', str(back))
+        self.assertIn('fixture', str(back))
+        self.assertEqual({t['function']['name'] for t in back['tools']}, {'read', 'ls', 'find', 'grep'})
+        self.assertIn(resolve('reviewer')['prompt'], str(back))
+
     def test_fork_compact_and_switch(self):
         settings = self.agent / 'settings.json'
-        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), compaction={'keepRecentTokens': 0})))
+        defaults = dict(defaultProvider='openai', defaultModel='gpt-6-luna', defaultThinkingLevel='low')
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), **defaults,
+                                            compaction={'keepRecentTokens': 0})))
         self.pi()
         path = self.session()
         self.pi('--session', path, prompt='Continue the review')
@@ -186,18 +260,33 @@ class Native(unittest.TestCase):
                     if event['type'] == 'response':
                         self.assertTrue(event['success'], str(event)[:250])
                         if kind != 'prompt':
-                            return
+                            return event.get('data')
                     if kind == 'prompt' and event['type'] == 'agent_settled':
                         return
 
+            async def state(model, level):
+                data = await request('get_state')
+                self.assertEqual((data['model']['id'], data['thinkingLevel']), (model, level))
+
             try:
+                await request('set_model', provider='openai', modelId='gpt-6.3-astra')
+                await state('gpt-6.3-astra', 'high')
+                await request('set_thinking_level', level='medium')
+                await request('prompt', message='check the previous answer')
+                await request('set_model', provider='openai', modelId='gpt-6.2-sol')
+                await state('gpt-6.2-sol', 'medium')
+                await request('set_model', provider='openai', modelId='gpt-6.3-astra')
+                await request('set_thinking_level', level='high')  # persist even before another prompt
                 await request('fork', entryId=entry)
+                await state('gpt-6.2-sol', 'high')
+                await request('set_model', provider='openai', modelId='gpt-6-luna')
                 await request('prompt', message='implement a button')
                 await request('compact')
                 await request('prompt', message='fix the file')
                 await request('new_session')
                 await request('prompt', message='trace this file')
                 await request('switch_session', sessionPath=path)
+                await state('gpt-6.3-astra', 'high')
                 await request('prompt', message='implement a button')
             finally:
                 proc.stdin.close()
@@ -206,11 +295,17 @@ class Native(unittest.TestCase):
                 await proc.wait()
 
         asyncio.run(asyncio.wait_for(check(), 30))
+        self.pi('--session', path, prompt='resume')
         requests = [r for r in self.s.requests if r.get('tools')]
-        self.assertEqual([r['model'] for r in requests], ['gpt-6.2-sol'] * 4 + ['gpt-6-luna', 'gpt-6.2-sol'])
-        for r in requests:
+        self.assertEqual([r['model'] for r in requests],
+                         ['gpt-6.2-sol'] * 2 + ['gpt-6.3-astra'] + ['gpt-6-luna'] * 3 + ['gpt-6.3-astra'] * 2)
+        self.assertIn('RESULT-gpt-6.2-sol', str(requests[2]))
+        self.assertNotIn('fix the file', str(requests[-1]))
+        current = json.loads(settings.read_text())
+        self.assertEqual({k: current[k] for k in defaults}, defaults)
+        for i, r in enumerate(requests):
             self.assertEqual({t['function']['name'] for t in r['tools']}, {'read', 'ls', 'find', 'grep'})
-            role = 'scout' if r['model'] == 'gpt-6-luna' else 'reviewer'
+            role = 'scout' if i == 5 else 'reviewer'
             self.assertIn(resolve(role)['prompt'], str(r))
 
     def test_changed_extension_and_missing_oauth(self):

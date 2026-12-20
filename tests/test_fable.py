@@ -147,12 +147,40 @@ class Fable(unittest.TestCase):
         # No credentials or real Claude process: SDK initialization and one scripted streaming turn.
         with TemporaryDirectory() as tmp:
             binary = Path(tmp, 'fixture')
-            binary.write_text('#!' + sys.executable + ''' -I
-import json,sys,uuid
+            fixture_cli(binary)
+            with patch.dict(os.environ, HOME=tmp):
+                answer, receipt = fable.bridge(binary, resolve('tester', 'fable', effort='high'), task.TESTER)
+            self.assertTrue(receipt['initialized'] and receipt['started_response'] and receipt['ended_response'])
+            self.assertEqual(receipt['deltas'], 1)
+            self.assertEqual(answer, b'fixture')
+            self.assertEqual(receipt['usage'], receipt['pi_usage'])
+            self.assertEqual(receipt['usage']['totalTokens'], 11)
+            self.assertNotIn('fixture', json.dumps(receipt))
+
+
+def fixture_cli(binary, native=False):
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text('#!' + sys.executable + ' -I\nnative=' + str(native) + '''
+import json,os,sys,uuid
+from pathlib import Path
 args=sys.argv
-assert '--permission-mode' not in args and '--safe-mode' in args and '--no-session-persistence' in args
+if native:
+    if args[1:] == ['--version']:
+        print('2.1.353')
+        sys.exit()
+    if args[1:] == ['auth','status','--json']:
+        print(json.dumps(dict(loggedIn=not Path.home().joinpath('signed-out').exists(),
+                              authMethod='claude.ai',apiProvider='firstParty',subscriptionType='max')))
+        sys.exit()
+    args=[part for arg in args for part in (arg.split('=',1) if arg.startswith('--') else [arg])]
+    assert os.environ['CLAUDE_CODE_MAX_RETRIES']=='0' and not os.getenv('ANTHROPIC_API_KEY')
+    assert '--no-chrome' in args and '--disable-slash-commands' in args and '--strict-mcp-config' in args
+    assert args[args.index('--model')+1]=='claude-fable-5-2'
+    Path.home().joinpath('fixture-launch').write_text(args[args.index('--effort')+1])
+else:
+    assert '--permission-mode' not in args and '--safe-mode' in args and '--no-session-persistence' in args
 assert args[args.index('--tools')+1] == args[args.index('--setting-sources')+1] == ''
-sid=args[args.index('--session-id')+1]
+sid=args[args.index('--session-id' if '--session-id' in args else '--resume')+1]
 model='claude-fable-5-2'
 def send(kind,**kwargs):
     print(json.dumps(dict(type=kind,session_id=sid,uuid=str(uuid.uuid4()),**kwargs)),flush=True)
@@ -177,12 +205,4 @@ for line in sys.stdin:
          duration_ms=100,duration_api_ms=100,total_cost_usd=0,permission_denials=[])
     break
 ''')
-            binary.chmod(0o700)
-            with patch.dict(os.environ, HOME=tmp):
-                answer, receipt = fable.bridge(binary, resolve('tester', 'fable', effort='high'), task.TESTER)
-            self.assertTrue(receipt['initialized'] and receipt['started_response'] and receipt['ended_response'])
-            self.assertEqual(receipt['deltas'], 1)
-            self.assertEqual(answer, b'fixture')
-            self.assertEqual(receipt['usage'], receipt['pi_usage'])
-            self.assertEqual(receipt['usage']['totalTokens'], 11)
-            self.assertNotIn('fixture', json.dumps(receipt))
+    binary.chmod(0o700)

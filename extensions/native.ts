@@ -4,12 +4,30 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
+import { getAgentDir, parseArgs, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import permissions from '@permissions@';
 const context: {capture?: string; recovery?: string} = JSON.parse('@context@');
 
 const tag = 'pi-harness:role/v1';
-type Role = { role: string; model: string; models: string[]; effort: any; prompt: string; tools: string[]; children: string[] };
+const choiceTag = 'pi-harness:selection/v1';
+const bridge = '@fable@';
+type Selection = { model: string; effort: ReturnType<ExtensionAPI['getThinkingLevel']> };
+type Role = Selection & { role: string; models: string[]; reserve: number; prompt: string; tools: string[]; children: string[] };
+const ref = (m: ExtensionContext['model']) => `${m?.provider}/${m?.id}`;
+
+// Pi resolves --model before session_start. Read only explicit choices, not the
+// initial model (which may be a global default or an unavailable-model fallback).
+function launchSelection(): Partial<Selection> {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.apiKey !== undefined) throw Error('Managed sessions require subscription login');
+  const [model, level] = args.model?.split(':') ?? [];
+  const effort = args.thinking ?? (level as Selection['effort']);
+  return {
+    ...(model && { model: args.provider ? `${args.provider}/${model}` : model }),
+    ...(effort && { effort }),
+  };
+}
 
 export default async function native(pi: ExtensionAPI) {
   // Hash the generated file (including Nix pins), not the mutable Home Manager symlink name.
@@ -21,6 +39,9 @@ export default async function native(pi: ExtensionAPI) {
   let blocked = '';
   let loaded = false;
   let startup: any;
+  let applying = false;
+  let pending: Partial<Selection> = {};
+  let currentModel = ''; // Also distinguish automatic thinking changes before first-prompt routing.
   pi.registerFlag('role', { type: 'string', description: 'Select a managed role before the first prompt' });
 
   function stop(ctx: ExtensionContext, reason: string) {
@@ -47,30 +68,69 @@ export default async function native(pi: ExtensionAPI) {
     loaded = true;
   }
 
-  async function choose(ctx: ExtensionContext, role: string, text = '', save = true) {
+  function lookup(ctx: ExtensionContext, role: string, text: string, selection: Partial<Selection>): Role {
+    if (getAgentDir() !== join(homedir(), '.pi/agent')) throw Error('Expected the default Pi home');
+    if (!ready) throw Error('Permission extension unavailable');
+    if (child && (!role || role !== process.env.PI_SUBAGENT_AGENT ||
+        ctx.sessionManager.getSessionFile() !== process.env.PI_HERDR_AGENTS_SESSION)) throw Error('Wrong worker identity');
+    const result = JSON.parse(execFileSync('@lookup@', [], {
+      cwd: ctx.cwd, input: JSON.stringify({role, text, panes, child, selection, fable: !!bridge}), encoding: 'utf8', timeout: 5000,
+    }));
+    if (result.error) throw Error(result.error);
+    const spec: Role = result;
+    for (const id of spec.models) {
+      const [provider, modelId] = id.split('/');
+      const model = ctx.modelRegistry.find(provider, modelId);
+      if (!model || (provider === 'openai' ? !ctx.modelRegistry.isUsingOAuth(model) :
+          !bridge || provider !== 'claude-bridge' || model.api !== 'claude-bridge'))
+        throw Error('Missing catalog model or subscription login: ' + id);
+      if (id === spec.model && !getSupportedThinkingLevels(model).includes(spec.effort))
+        throw Error(`Unsupported effort ${spec.effort} for ${id}. Choose a supported level first.`);
+    }
+    return spec;
+  }
+
+  async function apply(ctx: ExtensionContext, selection: Selection) {
+    const [provider, id] = selection.model.split('/');
+    const model = ctx.modelRegistry.find(provider, id);
+    if (!model || (ref(ctx.model) !== selection.model && !(await pi.setModel(model))))
+      throw Error('Cannot select ' + selection.model);
+    pi.setThinkingLevel(selection.effort);
+    if (ref(ctx.model) !== selection.model || pi.getThinkingLevel() !== selection.effort)
+      throw Error('Selection did not take effect');
+  }
+
+  function remember(ctx: ExtensionContext, spec: Role, save: boolean) {
+    const { model, effort } = spec;
+    if (save) pi.appendEntry(choiceTag, {model, effort});
+    currentModel = model;
+    active = spec;
+    ctx.ui.setStatus(tag, `${spec.role} · ${model.split('/')[1]} · ${effort}`);
+  }
+
+  function checkWindow(ctx: ExtensionContext, previous: string, next: Role) {
+    if (previous === next.model) return;
+    const [provider, id] = next.model.split('/');
+    const window = ctx.modelRegistry.find(provider, id)!.contextWindow;
+    const [fromProvider, fromId] = previous.split('/');
+    const prior = ctx.modelRegistry.find(fromProvider, fromId);
+    if (prior && prior.contextWindow <= window) return;
+    const usage = ctx.getContextUsage()?.tokens;
+    if (usage == null) throw Error('Unknown context size. Complete a turn before switching to a smaller window.');
+    if (usage >= window - next.reserve)
+      throw Error('Destination context too small. Compact on the current model before switching.');
+  }
+
+  async function choose(ctx: ExtensionContext, role: string, text = '', saved?: Selection) {
+    applying = true;
     try {
-      if (getAgentDir() !== join(homedir(), '.pi/agent')) throw Error('Expected the default Pi home');
-      if (!ready) throw Error('Permission extension unavailable');
-      if (child && (!role || role !== process.env.PI_SUBAGENT_AGENT ||
-          ctx.sessionManager.getSessionFile() !== process.env.PI_HERDR_AGENTS_SESSION)) throw Error('Wrong worker identity');
-      const result = JSON.parse(execFileSync('@lookup@', [], {
-        cwd: ctx.cwd, input: JSON.stringify({role, text, panes, child}), encoding: 'utf8', timeout: 5000,
-      }));
-      if (result.error) throw Error(result.error);
-      const spec: Role = result;
+      const spec = lookup(ctx, role, text, {...saved, ...pending});
+      if (saved) checkWindow(ctx, saved.model, spec);
+      await apply(ctx, spec);
       if (!child) {
         if (context.recovery) spec.tools.push('recall');
         if (context.capture && spec.tools.includes('bash')) spec.tools.push('output_page');
       }
-      for (const id of spec.models) {
-        const [provider, modelId] = id.split('/');
-        const model = ctx.modelRegistry.find(provider, modelId);
-        if (!model || provider !== 'openai' || !ctx.modelRegistry.isUsingOAuth(model))
-          throw Error('Missing catalog model or subscription login: ' + id);
-      }
-      const [provider, id] = spec.model.split('/');
-      if (!(await pi.setModel(ctx.modelRegistry.find(provider, id)!))) throw Error('Cannot select ' + spec.model);
-      pi.setThinkingLevel(spec.effort);
       if (spec.role === 'orchestrator') await delegation(ctx);
       else if (loaded) throw Error('Restart Pi to unload delegation before changing roles');
       pi.setActiveTools(spec.tools);
@@ -78,16 +138,20 @@ export default async function native(pi: ExtensionAPI) {
       if (actual.some(name => !spec.tools.includes(name)) || spec.tools.some(name =>
         !actual.includes(name) && name !== 'bg_wait'))
         throw Error('Unavailable or unexpected tools: ' + actual.join(', '));
-      if (save) pi.appendEntry(tag, {role: spec.role, requested: role, policy, cwd: ctx.cwd, child});
-      active = spec;
-      ctx.ui.setStatus(tag, `${spec.role} · ${id} · ${spec.effort}`);
+      if (!saved) pi.appendEntry(tag, {role: spec.role, requested: role, policy, cwd: ctx.cwd, child});
+      remember(ctx, spec, saved?.model !== spec.model || saved?.effort !== spec.effort);
+      pending = {};
     } catch (error) { stop(ctx, String(error)); }
+    finally { applying = false; }
   }
 
-  async function restore(ctx: ExtensionContext) {
+  async function restore(ctx: ExtensionContext, launch = false) {
     active = undefined;
     blocked = '';
     pi.setActiveTools([]);
+    currentModel = ref(ctx.model);
+    try { pending = launch && !child ? launchSelection() : {}; }
+    catch (error) { return stop(ctx, String(error)); }
     const branch = ctx.sessionManager.getBranch();
     const marker = branch.findLast(e => e.type === 'custom' && e.customType === tag);
     const requested = pi.getFlag('role');
@@ -95,7 +159,10 @@ export default async function native(pi: ExtensionAPI) {
       const saved = marker.data as any;
       if (!saved?.role || saved.child !== child || saved.policy !== policy || saved.cwd !== ctx.cwd || (requested && requested !== saved.role && requested !== saved.requested))
         return stop(ctx, 'Role, policy or workspace changed. Start a new session.');
-      await choose(ctx, saved.role, '', false);
+      const entry = branch.findLast(e => e.type === 'custom' && e.customType === choiceTag);
+      const selection = entry?.type === 'custom' ? entry.data as Selection : undefined;
+      if (!selection?.model || !selection.effort) return stop(ctx, 'Missing managed selection');
+      await choose(ctx, saved.role, '', selection);
     } else if (branch.some(e => e.type === 'message')) {
       stop(ctx, 'No managed role in this history. Start a new session.');
     } else if (child) await choose(ctx, process.env.PI_SUBAGENT_AGENT || '');
@@ -103,8 +170,48 @@ export default async function native(pi: ExtensionAPI) {
     else ctx.ui.setStatus(tag, 'Role: auto');
   }
 
-  pi.on('session_start', async (event, ctx) => { startup = event; await restore(ctx); });
+  pi.on('session_start', async (event, ctx) => { startup = event; await restore(ctx, event.reason === 'startup'); });
   pi.on('session_tree', async (_, ctx) => { await restore(ctx); });
+  // Pi installs the new model and may apply a saved thinking default *before*
+  // model_select. Only a level change on the current model is an effort choice.
+  pi.on('thinking_level_select', ({level, previousLevel}, ctx) => {
+    if (applying || blocked || level !== pi.getThinkingLevel()) return;
+    if (ref(ctx.model) !== currentModel) return;
+    if (child || !ctx.isIdle() || ctx.hasPendingMessages()) {
+      applying = true;
+      try { pi.setThinkingLevel(previousLevel); } finally { applying = false; }
+      ctx.ui.notify('Effort changes require an idle direct session', 'warning');
+    } else if (active) remember(ctx, {...active, effort: level}, true);
+    else pending.effort = level;
+  });
+  pi.on('model_select', async ({model, previousModel, source}, ctx) => {
+    if (applying || blocked || source === 'restore') return;
+    applying = true;
+    try {
+      if (child || !ctx.isIdle() || ctx.hasPendingMessages()) throw Error('Switch only between turns in a direct session');
+      const selection = {model: ref(model), effort: active?.effort ?? pending.effort};
+      const spec = lookup(ctx, active?.role ?? 'general', '', selection);
+      if (active) checkWindow(ctx, active.model, spec);
+      if (previousModel && previousModel.provider !== model.provider &&
+          (source === 'cycle' || (ctx.mode === 'tui' && !await ctx.ui.confirm('Switch provider?',
+            `The next request sends the active conversation to ${model.provider}. Prompt caches may not transfer.`))))
+        throw Error('Provider change cancelled. Use /model for explicit selection.');
+      if (active) {
+        await apply(ctx, spec);
+        remember(ctx, {...active, model: spec.model}, true);
+      } else {
+        currentModel = spec.model;
+        pending = selection;
+        if (selection.effort) pi.setThinkingLevel(selection.effort);
+      }
+    } catch (error) {
+      try {
+        if (active) await apply(ctx, active);
+        else if (!previousModel || !await pi.setModel(previousModel)) throw Error('Cannot restore previous model');
+        ctx.ui.notify(`Model change rejected: ${error}`, 'error');
+      } catch (rollback) { stop(ctx, String(rollback)); }
+    } finally { applying = false; }
+  });
   pi.registerCommand('role', {
     description: 'Show the current role or choose one before the first prompt',
     async handler(args, ctx) {
@@ -113,10 +220,11 @@ export default async function native(pi: ExtensionAPI) {
     },
   });
   pi.on('input', async (event, ctx) => {
+    if (applying) return {action: 'handled'};
     if (!active && !blocked) await choose(ctx, '', event.text);
     if (!active) return {action: 'handled'};
-    if (`${ctx.model?.provider}/${ctx.model?.id}` !== active.model || pi.getThinkingLevel() !== active.effort) {
-      stop(ctx, 'Model or effort changed; resume the saved role before continuing.');
+    if (ref(ctx.model) !== active.model || pi.getThinkingLevel() !== active.effort) {
+      stop(ctx, 'Unconfirmed model or effort change. Resume the session.');
       return {action: 'handled'};
     }
     pi.setActiveTools(active.tools);
@@ -137,6 +245,7 @@ export default async function native(pi: ExtensionAPI) {
   });
   permissions(pi);
   if (!child) {
+    if (bridge) (await import(bridge)).default(pi);
     if (context.recovery) (await import(context.recovery)).default(pi);
     if (context.capture) (await import(context.capture)).default(pi);
   }

@@ -7,7 +7,15 @@ import sys
 
 import bench
 import project
-from profiles import RUNTIME, resolve, route
+from profiles import PROFILES, RUNTIME, resolve, route
+
+
+def check_models(models):
+    path = bench.state() / 'trials.sqlite'
+    if path.exists():
+        with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
+            for model in models:
+                bench.check_breaker(db, model)
 
 
 def select(request):
@@ -40,13 +48,27 @@ def select(request):
             profile['prompt'] = profile['prompt'].replace('agent, task and async', 'agent, name and task')
     if profile['role'] == 'frontend':
         profile['prompt'] += ' Read the offline modern web guide when relevant: ' + RUNTIME['extensions']['guidance']
-    models = [profile['model'], *(resolve(role)['model'] for role in profile['children'])]
-    path = bench.state() / 'trials.sqlite'
-    if path.exists():
-        with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
-            for model in models:
-                bench.check_breaker(db, model)
-    profile['models'] = models
+    # A session choice never changes the role, its packages or any child's model.
+    selection = request.get('selection', {})
+    if request.get('child') and any(selection.get(k, profile[k]) != profile[k] for k in ('model', 'effort')):
+        raise ValueError('worker selections are fixed')
+    requested = selection.get('model', profile['model'])
+    catalog = PROFILES['models']
+    allowed = {key: value for key, value in catalog.items() if key in ('astra', 'sol', 'luna')}
+    if request.get('fable') and not request.get('child'):
+        allowed['fable'] = catalog['fable']
+    model = allowed.get(requested, requested)
+    ids = {v.split('/')[1]: v for v in allowed.values()}
+    model = ids.get(model, model)
+    if model not in allowed.values():
+        raise ValueError('model not enabled for managed sessions')
+    if model == catalog['fable'] and any(k.startswith(('ANTHROPIC_', 'CLAUDE_')) for k in os.environ):
+        raise ValueError('remove Claude provider environment overrides')
+    profile['model'] = model
+    profile['effort'] = selection.get('effort', profile['effort'])
+    profile['reserve'] = settings.get('compaction', {}).get('reserveTokens', 16384)
+    profile['models'] = [model, *(resolve(role)['model'] for role in profile['children'])]
+    check_models(profile['models'])
     return profile
 
 

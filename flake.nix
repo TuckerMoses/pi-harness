@@ -19,6 +19,7 @@
       };
       pih = import ./nix/runtime.nix runtime;
       native = import ./nix/native.nix { inherit pkgs extensions; runtime = pih.runtime; };
+      native-fable = import ./nix/native.nix { inherit pkgs extensions bridge; runtime = pih.runtime; };
       pih-work = import ./nix/runtime.nix (runtime // { inherit preview; });
       baseline = { capture = true; recovery = true; };
       baselineProject = import ./nix/team.nix (baseline // { inherit pkgs extensions; project = true; });
@@ -31,6 +32,7 @@
         export HOME="$TMPDIR/home" PYTHONPATH=${./pih}
         mkdir -p "$HOME"
         export PIH_RUNTIME=${pih.runtime} TEST_NATIVE=${native} TEST_LOW=${./extensions/low-verbosity.ts}
+        export TEST_FABLE_NATIVE=${native-fable}
         export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.btw-pi}/extensions/btw.ts
         export JOURNEY_LIB=${./pih} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
@@ -51,7 +53,7 @@
       '';
       };
       packages.${system} = extensions // {
-        inherit pi bridge pih pih-work team project native;
+        inherit pi bridge pih pih-work team project native native-fable;
         native-herdr = let
           paneProject = import ./nix/team.nix { inherit pkgs extensions; project = true; panes = true; };
           paneRuntime = import ./nix/runtime.nix (runtime // { project = paneProject; });
