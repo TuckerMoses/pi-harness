@@ -1,0 +1,157 @@
+"""Explicit single-document Fable calibration. A login check is not a billing cap."""
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+import bench
+import cc_guard
+from cc_guard import MODEL
+import task
+
+
+def environment():
+    return {**bench.clean_env(), 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+            'CLAUDE_CODE_SKIP_PROMPT_HISTORY': '1', 'DISABLE_AUTOUPDATER': '1',
+            'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1', 'ENABLE_CLAUDEAI_MCP_SERVERS': '0',
+            'DISABLE_AUTO_COMPACT': '1', 'CLAUDE_CODE_MAX_RETRIES': '0'}
+
+
+def account(status):
+    if not (status.get('loggedIn') is True and status.get('authMethod') == 'claude.ai'
+            and status.get('apiProvider') == 'firstParty' and status.get('subscriptionType') in ('max', 'ultra')
+            and not status.get('apiKeySource')):
+        raise ValueError('requires a first-party Claude.ai Max/Ultra login without API keys')
+
+
+def preflight():
+    binary = Path.home() / '.local/bin/claude'
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError('expected a local Claude Code executable')
+    binary = binary.resolve()
+    with TemporaryDirectory() as tmp:
+        def query(*args):
+            proc = subprocess.run([binary, *args], env=environment(), cwd=tmp, capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=20)
+            if proc.returncode:
+                raise ValueError('Claude CLI preflight failed')
+            return proc.stdout
+        version = query('--version').decode().split()[0]
+        if not re.fullmatch(r'\d+\.\d+\.\d+', version) or tuple(map(int, version.split('.'))) < (2, 1, 321):
+            raise ValueError('Fable 5.2 requires Claude Code 2.1.321 or later')
+        account(json.loads(query('auth', 'status', '--json')))
+    return binary, version
+
+
+def invoke(cmd, cwd, env, data=None):
+    with subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, start_new_session=True) as proc:
+        try:
+            stdout, stderr = proc.communicate(data, timeout=150)
+        except BaseException:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+        if proc.returncode:
+            category = bench.error_category(stderr.decode(errors='replace'))
+            if b'Claude Code initialized unexpected session' in stderr:
+                category = 'initialization_mismatch'
+            raise RuntimeError(f'Claude trial failed ({category}); no retry')
+        return stdout
+
+
+def stock(binary, profile, name):
+    with TemporaryDirectory() as tmp:
+        cmd = [binary, '-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--no-chrome',
+               '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence',
+               '--model', MODEL, '--effort', 'high', '--max-turns', '1']
+        stdout = invoke(cmd, tmp, environment(), task.prompt(name).encode())
+    receipt = {'windows': {}}
+    for line in stdout.splitlines():
+        event = json.loads(line)
+        cc_guard.inspect(event, receipt)
+        if event.get('type') == 'result':
+            answer = event['result'].strip().encode()
+    if not receipt.get('completed'):
+        raise RuntimeError('missing Claude result')
+    return answer, receipt
+
+
+def bridge(binary, profile, name):
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        agent, work, scratch = (root / s for s in ('agent', 'work', 'cc'))
+        for directory in (agent, work, scratch):
+            directory.mkdir(mode=0o700)
+        guard = root / 'claude'
+        guard.write_text(f'#!{sys.executable} -I\n' + Path(cc_guard.__file__).read_text())
+        guard.chmod(0o700)
+        (root / 'launch.json').write_text(json.dumps([str(binary), environment()]))
+        (agent / 'claude-bridge.json').write_text(json.dumps({'provider': {
+            'pathToClaudeCodeExecutable': str(guard), 'strictMcpConfig': True, 'autoMemoryEnabled': False,
+            'forceTwoHundredK': [MODEL], 'longContextExtraUsage': False}}))
+        # Pi and the extension see only scratch storage. Only the guarded CLI uses its normal account.
+        env = dict(bench.clean_env(), HOME=tmp, PI_CODING_AGENT_DIR=str(agent), CLAUDE_CONFIG_DIR=str(scratch))
+        cmd = bench.one_shot_command(profile, work, task.prompt(name))
+        path = root / 'receipt.json'
+        try:
+            stdout = invoke(cmd, work, env)
+            answer, pi_usage = bench.extract(stdout, profile['model'], script=False)
+            receipt = json.loads(path.read_text())
+            if not receipt.get('completed'):
+                raise RuntimeError('missing bridge completion receipt')
+        except BaseException as exc:
+            if path.is_file():
+                try:
+                    exc.receipt = json.loads(path.read_text())
+                except (OSError, ValueError):
+                    pass
+            raise
+        receipt['pi_usage'] = pi_usage  # Same request. Do not add to Claude's token counts.
+        return answer, receipt
+
+
+def calibration(db, profile, name, engine):
+    if (name not in task.MANAGER or engine not in ('stock', 'bridge') or profile['model'] != 'claude-bridge/' + MODEL
+            or profile['packages'] or profile['effort'] != 'high' or profile['role'] != task.role(name)):
+        raise ValueError('requires a Fable 5.2 high document trial, no extensions')
+    binary, version = preflight()
+    _, spec = next(bench.plan([profile], 1, name))
+    stock_cli = engine == 'stock'
+    spec.update(protocol='claude-code-document' if stock_cli else 'pi-bridge-document', cli_version=version,
+                profile=dict(profile, tools=[], children=[]))
+    if stock_cli:
+        spec['profile'].update(model='claude-code/' + MODEL, prompt='')
+    key = bench.trial_key(spec)
+    for raw, in db.execute('SELECT spec FROM trials'):
+        previous = json.loads(raw)
+        if previous.get('task') == name and previous.get('protocol') == spec['protocol']:
+            raise ValueError('this calibration arm was already attempted; see pih report')
+    for provider in ('claude-code', 'claude-bridge'):
+        bench.check_breaker(db, provider + '/' + MODEL)
+    print(task.controls(name), flush=True)
+    with db:
+        db.execute('INSERT INTO trials VALUES (?,?,?, ?,NULL,NULL)',
+                   (key, json.dumps(spec), 'running', int(time.time())))
+    try:
+        started = time.monotonic()
+        answer, metrics = (stock if stock_cli else bridge)(binary, profile, name)
+        metrics.update(seconds=round(time.monotonic() - started, 2), bytes=len(answer))
+    except BaseException as exc:
+        failed = dict(getattr(exc, 'receipt', {}), failure=type(exc).__name__, seconds=round(time.monotonic() - started, 2))
+        with db:
+            db.execute("UPDATE trials SET status='interrupted',metrics=? WHERE id=?", (json.dumps(failed), key))
+        raise
+    passed = task.grade(answer, name, metrics)
+    status = 'pass' if passed else 'fail'
+    with db:
+        db.execute('UPDATE trials SET status=?,metrics=?,program=? WHERE id=?',
+                   (status, json.dumps(metrics), answer, key))
+    print(key, spec['protocol'], status, json.dumps(metrics), flush=True)

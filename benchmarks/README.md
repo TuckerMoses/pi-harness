@@ -76,7 +76,30 @@ IDs are local; use `pih report` to select runs. The grader requalifies the tests
 | 24393-manager-0 | 5 | 11b2876d4d32e0589700 | match | 2,640 | 10.98 |
 | 42939-manager-0 | 5 | 54db33d3738bf595ac37 | mismatch | 3,711 | 6.94 |
 
-One of three matched the historical choice. This tests proposal selection with only the documents, **not** orchestration or whether the alternative would have worked. No flagship ranking. Preserve the same inputs and requested effort for an eventual paired comparison. `pih compare lead --task 24366-manager-0 --against fable` only previews; Claude is blocked. Keep these cases out of confirmation.
+One of three matched the historical choice. This tests proposal selection with only the documents, **not** orchestration or whether the alternative would have worked. No flagship ranking. Keep these cases out of confirmation. The generic paired runner still blocks Fable; use only the separate single-request calibration below.
+
+### Fable 5.2 high: Claude Code vs Pi bridge
+
+**RUN**, same task text, historical choice and high effort as above. Claude Code 2.1.353, bridge 0.13.3. Standalone `claude -p` uses its own system prompt. Pi includes its Orchestrator instructions. Both routes disable tools, user customizations and persistence. This is **not** a comparison of full interactive products or their teams.
+
+| Manager task | Standalone Claude Code | Pi via bridge |
+| --- | --- | --- |
+| 24366 | match, 7,422 tokens / 12.49 s | interrupted, usage unknown |
+| 24393 | match, 6,716 / 2.61 s | match, 7,817 / 6.23 s |
+| 42939 | match, 8,940 / 5.09 s | match, 9,728 / 6.28 s |
+
+An early adapter dropped the fresh session UUID. Reproduced with a fake SDK child, fixed and moved on without repeating that trial. Two matched completions do not establish a winner. The bridge used more reported tokens and time on both. Cache state, startup costs and instructions differ. Count Claude usage once: Pi and the CLI reported the same totals. A missing claim is **not** zero spend.
+
+```sh
+pih compare lead --task 24393-manager-0 --model fable --claude-route stock
+pih compare lead --task 24393-manager-0 --model fable --claude-route bridge
+```
+
+Previews only. The operator must verify [included plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), [Fable eligibility](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan), available windows and **disabled paid overage/credits** before adding `--execute 1 --confirm-no-overage`. The flag is an attestation, not a billing switch. This narrow route requires the operator's existing first-party Max/Ultra login and CLI at `~/.local/bin/claude`. It checks account type and version, strips inherited provider configuration, launches one high-effort turn, rejects unexpected model or tool surfaces and does not automatically repeat a claim. It cannot see all account usage or guarantee a provider-side spending limit. `windows` only contains recognized numeric readings from the SDK; missing windows are unknown. Ordinary checks use a fake child only.
+
+### Shopping outcome recognition
+
+[WebArena-Verified paired mutation and reproduction instructions](shopping.md). A scripted browser exercised the real site and a disposable copy with one omitted save. The reloaded cart contained one, zero and one item in the clean, defective and restored runs. Fresh Luna, Sol and Astra User sessions at low effort each interpreted both screenshot sequences correctly (6/6, 26,163 reported tokens). The evidence sentences were also checked manually. This easy pair does not discriminate between models or test whether a model would independently check persistence.
 
 ### Context screening
 
@@ -97,4 +120,4 @@ Use native grep for a known literal. This test does not measure context retrieva
 
 `pih check` rejects no-op and malformed controls and requires reference success. This is deliberately separate from `nix flake check`: nested user namespaces may not be available in a Nix builder. Local state is `~/.local/state/pi-harness/trials.sqlite` or under `XDG_STATE_HOME`. An unresolved claim stops that experiment, not a license to retry an unknown charge. A submitted program can be regraded without new inference. Repetitions alternate pair order. Report failures in the denominator; never infer general quality from a smoke pass.
 
-Future lanes: more independent upstream tasks, agentic tools, full worker lifecycle, standalone Claude Code calibration, browser controls, held-out confirmation. Keep task revisions separate from package revisions and hold worker choices fixed when varying the lead. Oracle/no-op checks, a bounded batch and a verified subscription route precede each live lane.
+Future lanes: more independent upstream tasks, agentic tools, full worker lifecycle, interactive Claude Code comparisons, uncued browser navigation, held-out confirmation. Keep task revisions separate from package revisions and hold worker choices fixed when varying the lead. Oracle/no-op checks, a bounded batch and a verified subscription route precede each live lane.

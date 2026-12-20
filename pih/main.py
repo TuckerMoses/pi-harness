@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import bench
 import delegation
 import evidence
+import fable
 import limits
 import pair
 import sessions
@@ -37,13 +38,17 @@ def cli():
     suite.add_argument('--replay', type=Path, help='local Shopping reference directory for a blind User replay')
     parser.add_argument('--repeats', default=1, type=int)
     parser.add_argument('--execute', type=int, metavar='REQUESTS', help='live trial limit, 1–4; MCP review takes one two-turn trial')
+    parser.add_argument('--claude-route', choices=['stock', 'bridge'], help='one explicit Fable document calibration')
+    parser.add_argument('--confirm-no-overage', action='store_true', help='confirm paid credits/overage are disabled and included use is authorized')
     parser.add_argument('--team', action='store_true', help='opt-in read-only planning team (lead only)')
     parser.add_argument('--trusted', action='store_true', help='launch interactive Pi with host permissions')
     parser.add_argument('--continue', action='store_true', dest='resume', help='resume newest matching role and launch profile here')
     args = parser.parse_args()
     changes = dict(model=args.against, effort=args.against_effort, add=args.add_package,
                    remove=args.remove_package, replace=args.replace_package)
-    if args.entry != 'compare' and (args.execute is not None or args.task or args.replay or args.repeats != 1
+    if args.confirm_no_overage and (not args.claude_route or args.execute != 1):
+        parser.error('confirmation applies to one explicit Claude calibration only')
+    if args.entry != 'compare' and (args.execute is not None or args.task or args.replay or args.claude_route or args.repeats != 1
                                     or any(c is not None for c in changes.values())):
         parser.error('trial and comparison options require compare ROLE')
     if args.entry == 'compare' and (args.team or args.trusted or args.resume):
@@ -108,6 +113,19 @@ def cli():
             if args.task not in names:
                 parser.error('task requires ' + task.role(args.task))
             names = [args.task]
+        if args.claude_route:
+            if (args.task not in task.MANAGER or len(profiles) != 1 or args.package or args.repeats != 1
+                    or profiles[0]['model'] != 'claude-bridge/' + fable.MODEL or profiles[0]['effort'] != 'high'):
+                parser.error('Claude calibration requires one Manager document, --model fable, high, no interventions')
+            if args.execute is None:
+                print(json.dumps(dict(adapter=args.claude_route, model=fable.MODEL, task=args.task, tools=[],
+                                      planned_trials=1, requires='first-party Max/Ultra login and explicit no-overage confirmation')))
+                return
+            if args.execute != 1 or not args.confirm_no_overage:
+                parser.error('requires --execute 1 and --confirm-no-overage; no automated billing cap')
+            with bench.exclusive(), closing(bench.ledger()) as db:
+                fable.calibration(db, profiles[0], args.task, args.claude_route)
+            return
         adapter = 'SWE-Lancer proposal selection, no repository or tools' if args.task in task.MANAGER else 'one-shot, no tools'
         replay = None
         if args.replay:

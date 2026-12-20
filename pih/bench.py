@@ -16,6 +16,10 @@ import task
 import visual
 
 
+def trial_key(spec):
+    return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:20]
+
+
 def plan(profiles, repeats, name=task.DEFAULT, frames=None):
     if not 1 <= repeats <= 20:
         raise ValueError('repeats must be in [1,20]')
@@ -36,8 +40,7 @@ def plan(profiles, repeats, name=task.DEFAULT, frames=None):
                         revision=visual.revision(frames) if frames is not None else task.TASKS[name]['revision'],
                         runtime=os.environ['PIH_RUNTIME'],
                         implementation=str(Path(__file__).parent))
-            data = json.dumps(spec, sort_keys=True)
-            yield hashlib.sha256(data.encode()).hexdigest()[:20], spec
+            yield trial_key(spec), spec
 
 
 def error_category(message):
