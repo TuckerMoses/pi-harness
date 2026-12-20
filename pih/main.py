@@ -14,6 +14,7 @@ import limits
 import pair
 import sessions
 import task
+import visual
 from profiles import PROFILES, RUNTIME, command, resolve, route, subscription, team_profile, team_environment, variants
 
 
@@ -31,7 +32,9 @@ def cli():
     compare.add_argument('--remove-package', help='second profile omits an enabled package')
     compare.add_argument('--replace-package', metavar='OLD=NEW', help='swap one package in the second profile')
     compare.add_argument('--add-package', help='second profile has one additional package')
-    parser.add_argument('--task', choices=sorted(task.TASKS))
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument('--task', choices=sorted(task.TASKS))
+    suite.add_argument('--replay', type=Path, help='local Shopping reference directory for a blind User replay')
     parser.add_argument('--repeats', default=1, type=int)
     parser.add_argument('--execute', type=int, metavar='REQUESTS', help='live trial limit, 1–4; MCP review takes one two-turn trial')
     parser.add_argument('--team', action='store_true', help='opt-in read-only planning team (lead only)')
@@ -40,7 +43,7 @@ def cli():
     args = parser.parse_args()
     changes = dict(model=args.against, effort=args.against_effort, add=args.add_package,
                    remove=args.remove_package, replace=args.replace_package)
-    if args.entry != 'compare' and (args.execute is not None or args.task or args.repeats != 1
+    if args.entry != 'compare' and (args.execute is not None or args.task or args.replay or args.repeats != 1
                                     or any(c is not None for c in changes.values())):
         parser.error('trial and comparison options require compare ROLE')
     if args.entry == 'compare' and (args.team or args.trusted or args.resume):
@@ -106,6 +109,13 @@ def cli():
                 parser.error('task requires ' + task.role(args.task))
             names = [args.task]
         adapter = 'SWE-Lancer proposal selection, no repository or tools' if args.task in task.MANAGER else 'one-shot, no tools'
+        replay = None
+        if args.replay:
+            if profiles[0]['role'] != 'user' or any(p['packages'] for p in profiles):
+                parser.error('replay requires the User role without packages')
+            replay = visual.read(args.replay)
+            names = list(replay)
+            adapter = 'Shopping outcome replay, three screenshots, no navigation or tools'
         if args.task in task.REVIEWS:
             if any(p['packages'] for p in profiles):
                 parser.error('MCP evidence checks do not allow package overrides')
@@ -122,8 +132,9 @@ def cli():
         if not supported:
             parser.error('no qualified live adapter for this role/package combination')
         trials = (trial for i, name in enumerate(names)
-                  for trial in bench.plan(profiles if i % 2 == 0 else profiles[::-1], args.repeats, name))
-        bench.run_trials(trials, args.execute)
+                  for trial in bench.plan(profiles if i % 2 == 0 else profiles[::-1], args.repeats, name,
+                                          replay[name] if replay else None))
+        bench.run_trials(trials, args.execute, replay)
         return
     role = args.entry
     request = ' '.join(args.request)

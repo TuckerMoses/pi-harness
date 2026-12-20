@@ -6,6 +6,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from profiles import RUNTIME
+import visual
 
 FIXTURES = json.loads(Path(RUNTIME['qualification']).read_text())
 MANAGER = RUNTIME['manager']
@@ -48,7 +49,7 @@ def review_source(name):
 
 
 def role(name):
-    return TASKS[name].get('role', 'engineer')
+    return 'user' if name in visual.CASES else TASKS[name].get('role', 'engineer')
 
 
 def matches(answer, name):

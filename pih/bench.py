@@ -13,23 +13,28 @@ import time
 
 from profiles import RUNTIME, PROFILES, command, subscription
 import task
+import visual
 
 
-def plan(profiles, repeats, name=task.DEFAULT):
+def plan(profiles, repeats, name=task.DEFAULT, frames=None):
     if not 1 <= repeats <= 20:
         raise ValueError('repeats must be in [1,20]')
     if len({json.dumps(p, sort_keys=True) for p in profiles}) != len(profiles):
         raise ValueError('duplicate configurations')
     if any(p['role'] != task.role(name) for p in profiles):
         raise ValueError('task requires ' + task.role(name))
-    protocol = ('manager-document' if name in task.MANAGER else
+    if (name in visual.CASES) != (frames is not None):
+        raise ValueError('replay task and frames must be paired')
+    protocol = ('shopping-replay' if frames is not None else
+                'manager-document' if name in task.MANAGER else
                 'mcp-review' if name in task.REVIEWS else
                 'one-shot-json' if name in task.FIXTURES else
                 'one-shot-pytest' if name == task.TESTER else 'one-shot-bash')
     for i in range(repeats):
         for profile in profiles[::1 if i % 2 == 0 else -1]:
             spec = dict(profile=profile, repetition=i, task=name, protocol=protocol,
-                        revision=task.TASKS[name]['revision'], runtime=os.environ['PIH_RUNTIME'],
+                        revision=visual.revision(frames) if frames is not None else task.TASKS[name]['revision'],
+                        runtime=os.environ['PIH_RUNTIME'],
                         implementation=str(Path(__file__).parent))
             data = json.dumps(spec, sort_keys=True)
             yield hashlib.sha256(data.encode()).hexdigest()[:20], spec
@@ -99,14 +104,22 @@ def clean_env():
     return dict(HOME=str(Path.home()), PATH=RUNTIME['tools'], PI_OFFLINE='1', LANG='C.UTF-8')
 
 
-def infer(profile, name):
+def infer(profile, name, frames=None):
     if any(PROFILES['packages'][k]['kind'] != 'prompt' for k in profile['packages']):
         raise ValueError('this trial accepts prompt interventions only; no host-side extension tools')
     # Drop provider overrides, auth environment variables and all parent agent IDs.
     env = clean_env()
     with TemporaryDirectory() as tmp:
         subscription(profile, tmp, env)
-        cmd = one_shot_command(profile, tmp, task.prompt(name))
+        if frames is None:
+            cmd = one_shot_command(profile, tmp, task.prompt(name))
+        else:
+            cmd = isolated_command(profile, tmp) + ['--mode', 'json', '--']
+            for i, png in enumerate(frames):
+                path = Path(tmp) / f'frame-{i + 1}.png'
+                path.write_bytes(png)
+                cmd.append('@' + path.name)
+            cmd.append(visual.PROMPT)
         started = time.monotonic()
         proc = subprocess.run(cmd, cwd=tmp, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=150)
@@ -223,7 +236,7 @@ def check_breaker(db, model):
         raise RuntimeError(f'blocked by {key}: {failure or "unresolved request"}; review before continuing')
 
 
-def run(db, trials, budget):
+def run(db, trials, budget, replay=None):
     # Claim BEFORE inference. An interrupted request is deliberately not retried:
     # after a crash we cannot know whether the provider already charged for it.
     for trial_id, spec in trials:
@@ -233,6 +246,9 @@ def run(db, trials, budget):
             continue
         if profile['role'] != task.role(spec['task']):
             raise ValueError('trial role mismatch')
+        if spec['task'] in visual.CASES:
+            if not replay or visual.revision(replay[spec['task']]) != spec['revision'] or profile['packages']:
+                raise ValueError('replay mismatch or unexpected package')
         row = db.execute('SELECT status,metrics,program FROM trials WHERE id=?', (trial_id,)).fetchone()
         if row and row[0] != 'submitted':
             print(trial_id, row[0], row[1] or '')
@@ -252,6 +268,8 @@ def run(db, trials, budget):
                 if spec['task'] in task.REVIEWS:
                     import evidence
                     program, metrics = evidence.infer(profile, spec['task'])
+                elif spec['task'] in visual.CASES:
+                    program, metrics = infer(profile, spec['task'], replay[spec['task']])
                 else:
                     program, metrics = infer(profile, spec['task'])
             except BaseException as exc:
@@ -265,7 +283,10 @@ def run(db, trials, budget):
                            (json.dumps(metrics), program, trial_id))
         else:
             metrics, program = json.loads(row[1]), row[2]
-        passed = task.grade(task.compute(program, spec['task']), spec['task'], metrics)
+        if spec['task'] in visual.CASES:
+            passed = visual.grade(program, spec['task'], metrics)
+        else:
+            passed = task.grade(task.compute(program, spec['task']), spec['task'], metrics)
         status = 'pass' if passed else 'fail'
         with db:
             db.execute('UPDATE trials SET status=?,metrics=? WHERE id=?', (status, json.dumps(metrics), trial_id))
@@ -276,7 +297,7 @@ def blocked_models(profiles):
     return sorted({p['model'] for p in profiles if not p['model'].startswith('openai/')})
 
 
-def run_trials(trials, budget):
+def run_trials(trials, budget, replay=None):
     if not 1 <= budget <= 4:
         raise ValueError('choose an explicit batch of 1 to 4 requests')
     trials = list(trials)
@@ -289,6 +310,7 @@ def run_trials(trials, budget):
         import evidence
         print(evidence.check(), flush=True)
     for name in sorted({spec['task'] for _, spec in trials}):
-        print(task.controls(name), flush=True)
+        if name not in visual.CASES:
+            print(task.controls(name), flush=True)
     with exclusive(), closing(ledger()) as db:
-        run(db, trials, budget)
+        run(db, trials, budget, replay)

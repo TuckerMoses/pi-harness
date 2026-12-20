@@ -23,3 +23,12 @@ nix run --offline .#shopping-reference -- --state "$lab/state" --check "$lab/evi
 Only the specified unsigned digest is allowed for provisioning. The loader rechecks the manifest and every layer before importing into **dedicated** rootless storage. Do not point `--state` at any existing Podman or user directory. Keep the same storage path across invocations. The run never pulls. There are no host port mappings, host data volumes or routable container interfaces. The driver joins only the disposable storefront's network namespace, validates loopback isolation, maps localhost:7770 to port 80 there, and uses a separate Bubblewrap mount/PID/user sandbox, a fresh Chromium profile and same-origin request filtering. As with any rootless container, this shares a kernel, not a VM boundary. Only run this trusted, pinned fixture. The reference driver has access to the answer key and is **not** an agent tool.
 
 Output: `reference.json` and three PNGs per arm (product, confirmation, reloaded cart). Exact pixels may differ during loading. Keep evidence local. No inference occurs in these commands. The 240-second container timeout is a backstop, not a substitute for checking cleanup after a crash.
+
+## Blind User replay
+
+```bash
+pih compare user --replay "$lab/evidence" --against sol    # preview only
+# Add --execute 1 for one subscription request. Each new case sends three screenshots.
+```
+
+Use only your own trusted reference output. The CLI validates all three records and image hashes before spending, then sends a fresh no-tools User only the three ordered images for one arm under neutral names and an identical prompt. No task ID, expected outcome, application source or opposite arm is supplied. Trial identity includes the screenshot digests. The restored arm validates the fixture; it is not counted as an extra independent negative. The grader checks feedback, final cart and stated outcome with separate false-alarm and false-success flags. It requires a nonempty evidence sentence but does **not** grade its truth; inspect those manually. This tests interpretation, not whether a model would choose to reopen the cart, navigate, or select the right product. Keep the original task out of final holdouts.
