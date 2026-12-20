@@ -35,7 +35,13 @@ try {
     args: ['--host-resolver-rules=MAP localhost 127.0.0.1'] });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
   context.setDefaultTimeout(12000);
-  await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  await context.route('**/*', route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const allowed = url.origin === origin && (request.method() === 'GET' ||
+      (request.method() === 'POST' && url.pathname.startsWith('/checkout/cart/add/')));
+    return allowed ? route.continue() : route.abort();
+  });
   const pages = [];
   for (const url of start) {
     const tab = await context.newPage();
@@ -64,6 +70,20 @@ try {
   assert.ok(page, 'The expected product must be present in one of the tabs');
   const title = (await page.locator('h1.page-title').innerText()).trim();
   assert.ok(title.length > 10);
+  if (process.argv[3] === 'navigate') {
+    const { navigate } = await import('./coordinates.mjs');
+    await navigate(context, pages, origin, title, target);
+  } else await reference(page, title);
+} finally {
+  if (browser) await browser.close();
+  proxy.close();
+  proxy.closeAllConnections();
+  agent.destroy();
+}
+// Output is already flushed. Do not wait for idle sockets.
+process.exit(0);
+
+async function reference(page, title) {
   const images = [];
   const screenshot = async () => {
     const bytes = await page.screenshot({ animations: 'disabled' });
@@ -96,15 +116,8 @@ try {
   const empty = await page.locator('.cart-empty').isVisible();
   const quantity = empty ? 0 : Number(await page.locator('.cart.item input.qty').first().inputValue());
   assert.ok(empty ? names.length === 0 : (names.length === 1 && names[0] === title && quantity === 1));
-  const output = JSON.stringify({ task: task.task_id, tabs: pages.length, correctProductEndpoint: true,
+  const output = JSON.stringify({ task: task.task_id, tabs: start.length, correctProductEndpoint: true,
     expectedForm: fields, successMessage: true, persisted: !empty, quantity,
     screenshots: { before, confirmation, reopened: await screenshot() }, images });
   await new Promise((resolve, reject) => process.stdout.write(output, err => err ? reject(err) : resolve()));
-} finally {
-  if (browser) await browser.close();
-  proxy.close();
-  proxy.closeAllConnections();
-  agent.destroy();
 }
-// Output flushed via the callback above. Do not wait for unrelated idle sockets.
-process.exit(0);

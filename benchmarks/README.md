@@ -101,6 +101,18 @@ Previews only. The operator must verify [included plan usage](https://support.cl
 
 [WebArena-Verified paired mutation and reproduction instructions](shopping.md). A scripted browser exercised the real site and a disposable copy with one omitted save. The reloaded cart contained one, zero and one item in the clean, defective and restored runs. Fresh Luna, Sol and Astra User sessions at low effort each interpreted both screenshot sequences correctly (6/6, 26,163 reported tokens). The evidence sentences were also checked manually. This easy pair does not discriminate between models or test whether a model would independently check persistence.
 
+### Interactive Shopping, same task and fault
+
+**RUN**, one fresh guest per cell and arm, low effort, normal goal versus a generic independent-verification instruction. The models had to choose a tab, click and decide when to stop. The table shows the two arms combined for usage and time. Times include browser interaction, not container provisioning. All 12 attempts added the correct item once. All six clean runs reported success correctly.
+
+| User | Baseline: detected broken cart? | Baseline tokens / s | Verify: detected broken cart? | Verify tokens / s |
+| --- | --- | ---: | --- | ---: |
+| Luna | No | 20,023 / 19.41 | No | 20,334 / 25.81 |
+| Sol | No | 20,028 / 16.89 | Yes | 33,873 / 23.37 |
+| Astra | No | 20,029 / 21.93 | Yes | 41,991 / 31.30 |
+
+Every baseline stopped after the confirmation. With verification, Sol and Astra opened the full cart on the defective arm and explicitly reported the contradiction. Luna still stopped on the first result. **Use Sol plus verification as the next candidate**, not a promoted default. All observations concern one familiar task, one mutation, a fixed viewport and a short action budget. The intervention followed inspection of baseline failures. The ordinary shopper and the deliberate verifier serve different purposes. Require fresh workflows and unobtrusive controls before drawing a general conclusion.
+
 ### Context screening
 
 **RUN** `test_search_payload` compared four ways to find a known term in 500 markdown records. Every path returned the same marker. Cumulative JSON request bytes, including tool declarations and replayed history, using a scripted endpoint (not inference or billing):
@@ -120,4 +132,4 @@ Use native grep for a known literal. This test does not measure context retrieva
 
 `pih check` rejects no-op and malformed controls and requires reference success. This is deliberately separate from `nix flake check`: nested user namespaces may not be available in a Nix builder. Local state is `~/.local/state/pi-harness/trials.sqlite` or under `XDG_STATE_HOME`. An unresolved claim stops that experiment, not a license to retry an unknown charge. A submitted program can be regraded without new inference. Repetitions alternate pair order. Report failures in the denominator; never infer general quality from a smoke pass.
 
-Future lanes: more independent upstream tasks, agentic tools, full worker lifecycle, interactive Claude Code comparisons, uncued browser navigation, held-out confirmation. Keep task revisions separate from package revisions and hold worker choices fixed when varying the lead. Oracle/no-op checks, a bounded batch and a verified subscription route precede each live lane.
+Future lanes: more independent upstream tasks, agentic tools, full worker lifecycle, interactive Claude Code comparisons, fresh browser workflows, held-out confirmation. Keep task revisions separate from package revisions and hold worker choices fixed when varying the lead. Oracle/no-op checks, a bounded batch and a verified subscription route precede each live lane.

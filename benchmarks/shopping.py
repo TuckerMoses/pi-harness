@@ -1,6 +1,7 @@
 """Offline, disposable WebArena-Verified Shopping task 431 reference runs."""
 import argparse
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -78,7 +79,8 @@ class Lab:
         if self.run('image', 'inspect', IMAGE, '--format', '{{.Digest}}') != 'sha256:' + DIGEST:
             raise ValueError('wrong local image')
 
-    def observe(self, arm):
+    @contextmanager
+    def driver(self, arm):
         container = self.run('run', '--pull=never', '-d', '--network=none', '--security-opt=no-new-privileges',
                              '--pids-limit=384', '--memory=4g', '--cpus=2', '--timeout=240', '--log-opt=max-size=4mb', IMAGE)
         try:
@@ -100,10 +102,14 @@ class Lab:
             pid = int(self.run('inspect', '--format', '{{.State.Pid}}', container))
             if pid <= 1:
                 raise RuntimeError('storefront exited')
-            return json.loads(self.run('unshare', 'nsenter', f'--net=/proc/{pid}/ns/net', '--',
-                                       os.environ['SHOP_DRIVER'], os.readlink('/proc/self/ns/net'), timeout=90))
+            yield ['unshare', 'nsenter', f'--net=/proc/{pid}/ns/net', '--',
+                   os.environ['SHOP_DRIVER'], os.readlink('/proc/self/ns/net')]
         finally:
             self.run('rm', '--force', '--time', '0', container)
+
+    def observe(self, arm):
+        with self.driver(arm) as args:
+            return json.loads(self.run(*args, timeout=90))
 
 
 def main():

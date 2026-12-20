@@ -18,6 +18,7 @@
         export HOME="$TMPDIR/home" PYTHONPATH=${./pih}
         mkdir -p "$HOME"
         export PIH_RUNTIME=${pih.runtime}
+        export JOURNEY_LIB=${./pih} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
         export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver
         export TEST_WEB=${extensions.web}/dist/index.js
         export TEST_INTERCOM=${extensions.intercom}/index.ts
@@ -36,7 +37,8 @@
       };
       packages.${system} = extensions // {
         inherit pi bridge pih team;
-        shopping-reference = import ./nix/shopping.nix { inherit pkgs; };
+        shopping-reference = import ./nix/shopping.nix { inherit pkgs pih; };
+        shopping-journey = import ./nix/shopping.nix { inherit pkgs pih; navigate = true; };
         browser-user = import ./nix/browser.nix { inherit pkgs pi; profile = "user"; };
         browser-frontend = import ./nix/browser.nix { inherit pkgs pi; profile = "frontend"; };
         browser-smoke = import ./nix/browser.nix { inherit pkgs pi; };

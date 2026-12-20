@@ -1,4 +1,4 @@
-{ pkgs }:
+{ pkgs, pih, navigate ? false }:
 let
   inherit (pkgs) lib;
   tasks = pkgs.fetchurl {
@@ -21,14 +21,21 @@ let
       --setenv BROWSER_BIN ${lib.getExe pkgs.chromium} --setenv PLAYWRIGHT ${pkgs.playwright-driver}/index.mjs \
       --proc /proc --dev /dev --size 536870912 --tmpfs /tmp --dir /tmp/home \
       --ro-bind ${fonts} /etc/fonts/fonts.conf --ro-bind ${tasks} /tasks.json \
-      --ro-bind ${../benchmarks/shopping.mjs} /driver.mjs "''${mounts[@]}" --chdir /tmp \
-      -- ${lib.getExe pkgs.nodejs_24} /driver.mjs "$1" </dev/null
+      --ro-bind ${../benchmarks/shopping.mjs} /driver.mjs \
+      ${lib.optionalString navigate "--ro-bind ${../benchmarks/coordinates.mjs} /coordinates.mjs"} \
+      "''${mounts[@]}" --chdir /tmp \
+      -- ${lib.getExe pkgs.nodejs_24} /driver.mjs "$1" ${if navigate then "navigate" else "</dev/null"}
   '';
 in pkgs.writeShellApplication {
-  name = "shopping-reference";
+  name = if navigate then "shopping-journey" else "shopping-reference";
   runtimeInputs = [ pkgs.podman pkgs.util-linux pkgs.coreutils ];
   text = ''
     export SHOP_DRIVER=${driver}
-    exec ${pkgs.python3}/bin/python3 -I -B ${../benchmarks/shopping.py} "$@"
+    ${if navigate then ''
+      export PIH_RUNTIME=${pih.runtime} JOURNEY_LIB=${../pih} SHOP_LAB=${../benchmarks/shopping.py}
+      exec ${pkgs.python3}/bin/python3 -I -B ${../benchmarks/journey.py} "$@"
+    '' else ''
+      exec ${pkgs.python3}/bin/python3 -I -B ${../benchmarks/shopping.py} "$@"
+    ''}
   '';
 }

@@ -55,8 +55,10 @@ async def worker(profile, work, env):
             await proc.communicate()
 
 
-async def turn(proc, model, key, content):
+async def turn(proc, model, key, content, *, images=()):
     message = dict(id=key, type='prompt', message=content)
+    if images:
+        message['images'] = [{'type': 'image', 'mimeType': 'image/png', 'data': image} for image in images]
     proc.stdin.write(json.dumps(message).encode() + b'\n')
     await proc.stdin.drain()
     accepted = False

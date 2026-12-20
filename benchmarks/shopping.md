@@ -32,3 +32,21 @@ pih compare user --replay "$lab/evidence" --against sol    # preview only
 ```
 
 Use only your own trusted reference output. The CLI validates all three records and image hashes before spending, then sends a fresh no-tools User only the three ordered images for one arm under neutral names and an identical prompt. No task ID, expected outcome, application source or opposite arm is supplied. Trial identity includes the screenshot digests. The restored arm validates the fixture; it is not counted as an extra independent negative. The grader checks feedback, final cart and stated outcome with separate false-alarm and false-success flags. It requires a nonempty evidence sentence but does **not** grade its truth; inspect those manually. This tests interpretation, not whether a model would choose to reopen the cart, navigate, or select the right product. Keep the original task out of final holdouts.
+
+## Interactive User: will it actually check?
+
+The `shopping-journey` package uses the same lab, **not** the one-page browser smoke. It sends a fresh tool-free Pi RPC User three ordered initial screenshots in one request, then one screenshot per action. A narrow controller accepts only a tab number plus viewport click, scroll, view, or a structured final answer. It never forwards an arbitrary command, URL, selector or page text. Only GETs and cart-add POSTs on the isolated store are allowed. No login. A hidden observer checks the request and reloads the cart in a new tab **after** the model has finished. The model cannot see the observer, the selected arm, or the grader.
+
+```sh
+# Reuse the trusted three-arm evidence directory above. No inference:
+nix run .#shopping-journey -- --state "$lab/state" --reference "$lab/evidence" --arm clean --control
+nix run .#shopping-journey -- --state "$lab/state" --reference "$lab/evidence" --arm mutant --control
+# Preview an actual episode, again without spending:
+nix run .#shopping-journey -- --state "$lab/state" --reference "$lab/evidence" --arm mutant --model sol --verify-result
+```
+
+The control intentionally declares success on the banner. It must pass on the clean arm and produce a false success on the mutant. Add `--execute 1` **instead of** `--control` to run one subscription episode, **up to eight model calls**, with a 140-second interaction deadline. Rebuilding the package or changing the reference screenshots can change trial IDs. `pih report` includes these results. Compare both arms; never pool them with passive replays. Low effort is fixed across models.
+
+A correct clean attempt needs the correct product added once and matching persisted contents. On the mutant, the agent must make the correct request, encounter the success notice and empty-cart page, and report failure. Missing the product, guessing failure or exhausting the action budget is **not** detection. The observer measures rendered elements, not gaze; it does not validate every word in the answer. An empty cart visible only in a flyout would require separate adjudication. Review the evidence before attributing errors.
+
+`--verify-result` appends one role instruction, without mentioning carts or faults: “Before reporting success for a state-changing action, independently inspect the resulting state. A notification about your action is not independent evidence. If you cannot verify, report unclear.” This is a verification policy, not a simulation of a typical shopper.
