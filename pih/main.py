@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 import bench
 import delegation
+import pair
 import task
 from profiles import PROFILES, RUNTIME, command, resolve, route, subscription, team_profile, team_environment
 
@@ -44,6 +45,18 @@ def cli():
     if args.entry == 'report':
         with closing(bench.ledger()) as db:
             print(json.dumps(bench.report(db), indent=2))
+        return
+    if args.entry == 'pair':
+        if any((args.team, args.resume, args.package, args.model, args.against, args.add_package,
+                args.task, args.effort, args.repeats != 1)):
+            parser.error('pair is a fixed three-turn Frontend / Engineer discussion; no overrides')
+        profiles = pair.participants()
+        if not args.trusted:
+            print(json.dumps(dict(roles=profiles, steps=pair.STEPS, tools=[]), indent=2))
+            return
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error('pair requires per-turn approval from an interactive terminal')
+        pair.interactive(' '.join(args.request), profiles)
         return
     if args.entry == 'roles':
         for name in PROFILES['roles']:
@@ -133,5 +146,5 @@ def cli():
 if __name__ == '__main__':
     try:
         cli()
-    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+    except (ValueError, RuntimeError, OSError, EOFError, subprocess.SubprocessError) as exc:
         sys.exit(f'pih: {exc}')

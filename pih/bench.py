@@ -72,7 +72,7 @@ def extract(stdout, model, script=True):
     return program.encode(), usage
 
 
-def one_shot_command(profile, tmp, prompt):
+def isolated_command(profile, tmp):
     # Project settings only take effect with trust. Approve this empty private
     # directory, never the launcher's cwd or a checkout containing task files.
     root = Path(tmp)
@@ -85,14 +85,22 @@ def one_shot_command(profile, tmp, prompt):
     }))
     cmd = command({**profile, 'tools': []})
     cmd[cmd.index('--no-approve')] = '--approve'
-    return cmd + ['--no-context-files', '--no-session', '--mode', 'json', '--', prompt]
+    return cmd + ['--no-context-files', '--no-session']
+
+
+def one_shot_command(profile, tmp, prompt):
+    return isolated_command(profile, tmp) + ['--mode', 'json', '--', prompt]
+
+
+def clean_env():
+    return dict(HOME=str(Path.home()), PATH=RUNTIME['tools'], PI_OFFLINE='1', LANG='C.UTF-8')
 
 
 def infer(profile, name):
     if any(PROFILES['packages'][k]['kind'] != 'prompt' for k in profile['packages']):
         raise ValueError('this trial accepts prompt interventions only; no host-side extension tools')
     # Drop provider overrides, auth environment variables and all parent agent IDs.
-    env = dict(HOME=str(Path.home()), PATH=RUNTIME['tools'], PI_OFFLINE='1', LANG='C.UTF-8')
+    env = clean_env()
     with TemporaryDirectory() as tmp:
         subscription(profile, tmp, env)
         cmd = one_shot_command(profile, tmp, task.prompt(name))

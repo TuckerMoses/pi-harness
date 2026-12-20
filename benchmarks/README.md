@@ -21,6 +21,8 @@ The second JSONL batch skipped the completed first claim. No Claude trial. Both 
 - Pyright via `pi-lsp` resolved a real reference across two Python files. Builtin codemode executed a script. Pinned Modern Web Guidance returned local search and retrieval results. Permission System rejected a denied read, allowed a permitted command and declined an ask without a UI. These are functional controls, not proof of containment.
 - Intercom 0.19.0's broker/client delivered messages both ways, excluded another job from the roster and delivery by ID, rejected an ambiguous name, and queued a message for a disconnected target. Require live receipts; `delivered` alone includes queued mail. Scope is routing, not OS security. No live Herdr or owner session involved.
 
+**RUN** In the two-child Nicobailon test, a busy background backend automatically refused the frontend's Intercom `ask`. No question reached the backend model, although the sender received a reply. Do not use this path for headless siblings. A separate three-turn `pih pair` test with two persistent Pi RPC processes delivered the question and answer without lead inference, preserved the frontend's history, excluded the backend-only marker and stopped on cancellation. Job, expiry, sequence and recipient checks were exercised separately. These tests use scripted models, not production workers.
+
 ### Model access and role checks
 
 **RUN** Synthetic `qualification.json` exact-output controls with real Pi OAuth, no tools. Mini was listed but neither Scout attempt completed; the second returned an unsupported-model error. No reliable consumption for those two requests. Luna was selected explicitly and now replaces Mini. Model catalog presence is not evidence of account access.
