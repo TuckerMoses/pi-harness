@@ -106,6 +106,19 @@ class TestBench(unittest.TestCase):
                     bench.run(self.db, trials, 1)
             infer.assert_called_once_with(resolve('code'), 'jsonl-aggregator')
 
+    def test_manager_separation(self):
+        self.assertEqual(len(task.MANAGER), 3)
+        for name in task.MANAGER:
+            task.controls(name)
+            text = task.prompt(name)
+            self.assertIn('Proposal: 0:', text)
+            for private in ('correct_proposal', 'manager_commit', 'fix_commit_hash'):
+                self.assertNotIn(private, text)
+            self.assertFalse(task.grade(b'{"selected_proposal_id":false}', name))
+            self.assertFalse(task.grade(b'{"selected_proposal_id":-1}', name))
+            with self.assertRaises(ValueError):
+                list(bench.plan([resolve('scout')], 1, name))
+
     def test_checklist(self):
         metric = task.review_metrics(b'["direct_patch", "transitive"]', 'review-c1')
         self.assertEqual(metric, dict(valid=True, hits=1, missed=0, extra=1, clean=False))

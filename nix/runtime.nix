@@ -10,6 +10,7 @@ let
   cfg = pkgs.writeText "pi-harness-runtime.json" (builtins.toJSON {
     inherit tasks team;
     qualification = ../benchmarks/qualification.json;
+    manager = import ./manager.nix { inherit pkgs; };
     git = "${pkgs.gitMinimal}/bin";
     pi = "${pi}/bin/pi";
     shell = "${pkgs.bash}/bin/bash";

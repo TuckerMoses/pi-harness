@@ -22,7 +22,8 @@ def plan(profiles, repeats, name=task.DEFAULT):
         raise ValueError('duplicate configurations')
     if any(p['role'] != task.role(name) for p in profiles):
         raise ValueError('task requires ' + task.role(name))
-    protocol = ('mcp-review' if name in task.REVIEWS else
+    protocol = ('manager-document' if name in task.MANAGER else
+                'mcp-review' if name in task.REVIEWS else
                 'one-shot-json' if name in task.FIXTURES else
                 'one-shot-pytest' if name == task.TESTER else 'one-shot-bash')
     for i in range(repeats):

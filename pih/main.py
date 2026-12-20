@@ -100,12 +100,12 @@ def cli():
         role = args.request[0]
         profiles = variants(resolve(role, args.model, args.package, args.effort), **changes)
         names = [name for name in task.TASKS if task.role(name) == profiles[0]['role']
-                 and (name not in task.REVIEWS or args.task is not None)]
+                 and (args.task is not None or (name not in task.REVIEWS and name not in task.MANAGER))]
         if args.task is not None:
             if args.task not in names:
                 parser.error('task requires ' + task.role(args.task))
             names = [args.task]
-        adapter = 'one-shot, no tools'
+        adapter = 'SWE-Lancer proposal selection, no repository or tools' if args.task in task.MANAGER else 'one-shot, no tools'
         if args.task in task.REVIEWS:
             if any(p['packages'] for p in profiles):
                 parser.error('MCP evidence checks do not allow package overrides')

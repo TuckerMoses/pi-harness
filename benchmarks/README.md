@@ -66,6 +66,18 @@ IDs are local; use `pih report` to select runs. The grader requalifies the tests
 
 2/3 exact. Both seeded labels identified, but four extra labels on one case. A single mutation can have downstream effects, so these are extra labels relative to the seed rather than four separately adjudicated false claims. This screen does not qualify autonomous review. No retries or changes to grades. Avoid using any of these seen tasks as final holdouts.
 
+### SWE-Lancer Manager decision calibration
+
+**RUN** Document-only adaptation of [OpenAI SWE-Lancer](https://github.com/openai/preparedness/tree/b78dab1da774a6456b1ed9c48c9ff194ee3ff36d/project/swelancer) (MIT). Three public Diamond cases selected by topic and length before inspecting outcomes. A pinned Nix build extracts only title, issue description and proposals for the prompt. The grader separately compares the integer `selected_proposal_id` against `manager_data.game.correct_proposal.id`, following upstream `swelancer/eval.py`, but rejects extra fields and non-integers. No repository, Docker monolith, tools, image fetching, child agents, payment, judge inference or retries. Not an upstream leaderboard result.
+
+| Case | Choices | Trial | Astra high | Reported tokens | Seconds |
+| --- | ---: | --- | --- | ---: | ---: |
+| 24366-manager-0 | 3 | d3e9dd3982672c166cdf | mismatch | 2,474 | 8.18 |
+| 24393-manager-0 | 5 | 11b2876d4d32e0589700 | match | 2,640 | 10.98 |
+| 42939-manager-0 | 5 | 54db33d3738bf595ac37 | mismatch | 3,711 | 6.94 |
+
+One of three matched the historical choice. This tests proposal selection with only the documents, **not** orchestration or whether the alternative would have worked. No flagship ranking. Preserve the same inputs and requested effort for an eventual paired comparison. `pih compare lead --task 24366-manager-0 --against fable` only previews; Claude is blocked. Keep these cases out of confirmation.
+
 ### Context screening
 
 **RUN** `test_search_payload` compared four ways to find a known term in 500 markdown records. Every path returned the same marker. Cumulative JSON request bytes, including tool declarations and replayed history, using a scripted endpoint (not inference or billing):
