@@ -13,6 +13,7 @@ import evidence
 import fable
 import limits
 import pair
+import project
 import sessions
 import task
 import visual
@@ -22,7 +23,7 @@ from profiles import PROFILES, RUNTIME, command, resolve, route, subscription, t
 def cli():
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog='pih', description='Role launcher and benchmark planner. Preview by default.')
-    parser.add_argument('entry', nargs='?', default='auto', help='auto, ROLE, pair, check, compare ROLE, crosscheck, acknowledge, limits, summary, report or roles')
+    parser.add_argument('entry', nargs='?', default='auto', help='auto, ROLE, project, doctor, map, pair, check, compare ROLE, crosscheck, acknowledge, limits, summary, report or roles')
     parser.add_argument('request', nargs='*')
     parser.add_argument('--model', help='alias or provider/model')
     parser.add_argument('--effort', choices=['low', 'medium', 'high', 'xhigh'])
@@ -40,7 +41,9 @@ def cli():
     parser.add_argument('--execute', type=int, metavar='REQUESTS', help='live trial limit, 1–4; MCP review takes one two-turn trial')
     parser.add_argument('--claude-route', choices=['stock', 'bridge'], help='one explicit Fable calibration')
     parser.add_argument('--confirm-no-overage', action='store_true', help='confirm paid credits/overage are disabled and included use is authorized')
-    parser.add_argument('--team', action='store_true', help='opt-in read-only planning team (lead only)')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--team', action='store_true', help='opt-in read-only planning team (lead only)')
+    modes.add_argument('--project', action='store_true', help='managed trusted work profile, with approvals and role defaults')
     parser.add_argument('--trusted', action='store_true', help='launch interactive Pi with host permissions')
     parser.add_argument('--continue', action='store_true', dest='resume', help='resume newest matching role and launch profile here')
     args = parser.parse_args()
@@ -51,6 +54,20 @@ def cli():
     if args.entry != 'compare' and (args.execute is not None or args.task or args.replay or args.claude_route or args.repeats != 1
                                     or any(c is not None for c in changes.values())):
         parser.error('trial and comparison options require compare ROLE')
+    if args.entry in ('map', 'doctor'):
+        if args.request or args.team or args.project or args.resume or args.trusted or args.model or args.package or args.effort:
+            parser.error('map and doctor take no launch options')
+        if args.entry == 'map':
+            project.mapping()
+        elif not project.doctor():
+            sys.exit(1)
+        return
+    if args.entry == 'project':
+        args.project = True
+        args.entry = 'lead'
+    if args.project and (args.team or args.model or args.package or args.effort or args.entry in (
+            'compare', 'check', 'limits', 'report', 'summary', 'roles', 'acknowledge', 'crosscheck', 'pair')):
+        parser.error('managed project launches require a role or routing request and no overrides')
     if args.entry == 'compare' and (args.team or args.trusted or args.resume):
         parser.error('comparison does not launch or resume a trusted interactive session')
     if not 1 <= args.repeats <= 20:
@@ -161,13 +178,13 @@ def cli():
     if args.resume:
         if args.model or args.package or args.effort:
             parser.error('resume restores the previous profile; overrides require a new session')
-        profile, transcript = sessions.resume(role, args.team)
+        profile, transcript = sessions.resume(role, args.team, project_mode=args.project)
     else:
         if role == 'auto':
             if not request and sys.stdin.isatty():
                 request = input('What would you like to do? ').strip()
             role = route(request)
-        profile = resolve(role, args.model, args.package, args.effort)
+        profile = project.profile(role) if args.project else resolve(role, args.model, args.package, args.effort)
         if args.team:
             if profile['role'] != 'orchestrator' or args.model or args.package or args.effort:
                 parser.error('--team requires lead with no overrides')
@@ -177,23 +194,24 @@ def cli():
         return
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error('interactive terminal required')
-    if profile['role'] == 'user' or (not args.team and any(
+    if profile['role'] == 'user' or (not (args.team or args.project) and any(
             PROFILES['packages'][k]['kind'] == 'delegation' for k in profile['packages'])):
-        parser.error('User unavailable; delegation is restricted to the managed --team lead profile')
+        parser.error('User is isolated; delegation requires a managed planning or project lead')
     if request.startswith('@'):
         parser.error('attachment expansion not supported by launcher')
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('OPENAI_', 'ANTHROPIC_', 'PI_CODING_AGENT_'))}
+    env = project.interactive_env()
+    if args.project:
+        env = project.environment(env)
     if args.team:
-        # Third-party discovery isn't identical to core Pi project trust. Don't
-        # blend local agent definitions or overrides with the generated set.
-        for directory in (Path.cwd(), *Path.cwd().parents):
-            if any((directory / path).exists() for path in ('.pi/agents', '.pi/settings.json', '.agents/agents')):
-                parser.error('team requires a clean checkout without local agent definitions or Pi settings')
+        project.clean_workspace()
         env = team_environment(env)
     if 'guidance' in profile['packages']:
         env['PATH'] = RUNTIME['guidanceBin'] + os.pathsep + env['PATH']
     subscription(profile, Path.cwd(), env)
     cmd = command(profile) + ['--session-dir', str(sessions.directory(profile, args.team))]
+    # Only the interactive owner process receives the multiplexer integration.
+    if env.get('HERDR_ENV') == '1' and env.get('HERDR_PANE_ID') and env.get('HERDR_SOCKET_PATH'):
+        cmd += ['-e', RUNTIME['herdr']]
     if args.resume:
         cmd += ['--session', str(transcript)]
     if request:

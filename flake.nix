@@ -10,9 +10,13 @@
       extensions = import ./nix/extensions.nix { inherit pkgs; };
       bridge = import ./nix/bridge.nix { inherit pkgs pi; };
       team = import ./nix/team.nix { inherit pkgs extensions; };
-      pih = import ./nix/runtime.nix { inherit pkgs pi extensions bridge team; };
+      project = import ./nix/team.nix { inherit pkgs extensions; project = true; };
+      pih = import ./nix/runtime.nix {
+        inherit pkgs pi extensions bridge team project;
+        herdrSource = unstable.legacyPackages.${system}.herdr.src;
+      };
     in {
-      homeManagerModules.default = import ./nix/home.nix { inherit pih team; };
+      homeManagerModules.default = import ./nix/home.nix { inherit pih team project; };
       checks.${system} = {
         harness = pkgs.runCommand "pi-harness-check" {} ''
         export HOME="$TMPDIR/home" PYTHONPATH=${./pih}
@@ -36,7 +40,7 @@
       '';
       };
       packages.${system} = extensions // {
-        inherit pi bridge pih team;
+        inherit pi bridge pih team project;
         shopping-reference = import ./nix/shopping.nix { inherit pkgs pih; };
         shopping-journey = import ./nix/shopping.nix { inherit pkgs pih; navigate = true; };
         browser-user = import ./nix/browser.nix { inherit pkgs pi; profile = "user"; };

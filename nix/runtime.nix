@@ -1,4 +1,4 @@
-{ pkgs, pi, extensions, bridge, team }:
+{ pkgs, pi, extensions, bridge, team, project, herdrSource }:
 let
   inherit (pkgs) lib;
   tasks = import ./tasks.nix { inherit pkgs; };
@@ -8,7 +8,10 @@ let
   closure = roots: "${pkgs.closureInfo { rootPaths = roots; }}/store-paths";
   pytest = pkgs.python313.withPackages (p: [ p.pytest ]);
   cfg = pkgs.writeText "pi-harness-runtime.json" (builtins.toJSON {
-    inherit tasks team;
+    inherit tasks team project;
+    herdr = pkgs.runCommand "pi-herdr-state.ts" {} ''
+      cp ${herdrSource}/src/integration/assets/pi/herdr-agent-state.ts "$out"
+    '';
     qualification = ../benchmarks/qualification.json;
     manager = import ./manager.nix { inherit pkgs; };
     git = "${pkgs.gitMinimal}/bin";

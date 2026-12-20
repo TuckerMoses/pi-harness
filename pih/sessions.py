@@ -16,6 +16,8 @@ def identity(profile, team):
     # No prompt, workspace name, user request, account details or trust decision on disk.
     result = {k: profile[k] for k in ('role', 'model', 'effort', 'packages')}
     result['team'] = team
+    if profile.get('mode') == 'project':
+        result['project'] = True
     result['fingerprint'] = hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
     return result
 
@@ -34,7 +36,7 @@ def directory(profile, team):
     return folder
 
 
-def resume(role, team):
+def resume(role, team, project_mode=False):
     if role != 'auto':
         role = PROFILES['aliases'].get(role, role)
         if role not in PROFILES['roles']:
@@ -44,7 +46,7 @@ def resume(role, team):
         if metadata.is_symlink() or metadata.parent.is_symlink():
             continue
         info = json.loads(metadata.read_text())
-        if info['team'] != team or (role != 'auto' and info['role'] != role):
+        if info.get('project', False) != project_mode or info['team'] != team or (role != 'auto' and info['role'] != role):
             continue
         for path in metadata.parent.glob('*.jsonl'):
             if not path.is_symlink() and path.is_file() and path.stat().st_size:
@@ -52,7 +54,11 @@ def resume(role, team):
     if not candidates:
         raise ValueError('no matching harness session in this workspace; start a new one without --continue')
     _, path, info = max(candidates)
-    profile = team_profile() if team else resolve(info['role'], info['model'], info['packages'], info['effort'])
+    if project_mode:
+        import project
+        profile = project.profile(info['role'])
+    else:
+        profile = team_profile() if team else resolve(info['role'], info['model'], info['packages'], info['effort'])
     if identity(profile, team) != info or path.parent.name != info['fingerprint']:
         raise ValueError('role definition changed; start a new session rather than changing a resumed role')
     return profile, path

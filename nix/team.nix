@@ -1,15 +1,20 @@
 # Generate a separate agent directory from the same role registry as the CLI.
 # No symlinks to stock provider logins. Only explicitly trusted interactive work.
-{ pkgs, extensions }:
+{ pkgs, extensions, project ? false }:
 let
   inherit (pkgs) lib;
   profiles = builtins.fromJSON (builtins.readFile ../pih/profiles.json);
   roles = profiles.roles.orchestrator.children;
   permission = "${extensions.permissions}/src/index.ts";
+  guide = "${extensions.guidance}/skills/modern-web-guidance";
+  # Attribute names cannot carry store context. The Frontend definition retains the reference.
+  guideKey = builtins.unsafeDiscardStringContext guide;
   agent = name:
     let
       role = profiles.roles.${name};
-      tools = profiles.capabilities.inspect;
+      writer = project && builtins.elem "implement" role.capabilities;
+      tools = profiles.capabilities.inspect ++ lib.optionals writer [ "edit" "write" ];
+      guidance = project && builtins.elem "guidance" profiles.project.${name};
     in pkgs.writeText "${name}.md" ''
       ---
       name: ${name}
@@ -26,7 +31,14 @@ let
       systemPromptMode: append
       ---
       ${role.prompt}
-      This is a read-only planning pilot. Return a proposed change instead of making edits.
+      ${if writer then ''
+        Work only in the named files in the approved assignment. Stop for missing scope or conflicting edits.
+        Never change policy, credentials, repository metadata or generated artifacts. Do not run commands.
+        Return changed paths and exact proposed test commands for the coordinator to review and run.
+      '' else "Read-only assignment. Report evidence, not changes. Do not request write or shell tools."}
+      ${lib.optionalString (project && name == "tester") "Derive tests independently from the contract. Edit test files only. Do not rely on implementation rationale."}
+      ${lib.optionalString (project && name == "reviewer") "Reproduce or narrow each finding; separate unsupported hypotheses. Do not infer an issue count."}
+      ${lib.optionalString guidance "Use ls and read on ${guide}/guides for relevant offline modern-web-guidance documents (e.g. accessibility/accessibility.md). Ask the coordinator for a blind preview review; do not give the reviewer the expected route."}
       Do not delegate further. Escalate missing permissions. Report checks, evidence and residual risks.
     '';
   json = name: value: pkgs.writeText name (builtins.toJSON value);
@@ -61,7 +73,8 @@ let
       destructiveCleanup = "forbid";
     };
   };
-  # A permission policy, NOT an OS boundary. Disable shell for this first team.
+  # Application policy, NOT an OS boundary. Project workers never have a shell.
+  # The operator approves delegation to a writer, not each individual file edit.
   permissions = json "team-permissions.json" {
     permission = {
       "*" = "ask";
@@ -72,20 +85,33 @@ let
         "*.pem" = "deny";
         "*.key" = "deny";
         "*/auth.json" = "deny";
+        "*/.ssh/*" = "deny";
+        "*/.gnupg/*" = "deny";
+        "*/.aws/*" = "deny";
+        "*/.git/*" = "deny";
+        "*/.pi/*" = "deny";
+        "*/.claude/*" = "deny";
+        "*/.agents/*" = "deny";
       };
       external_directory = "deny";
-      bash = "deny";
+      external_directory_read = if project then {
+        "*" = "deny";
+        "${guideKey}/SKILL.md" = "allow";
+        "${guideKey}/guides" = "allow";
+        "${guideKey}/guides/*" = "allow";
+      } else "deny";
+      bash = if project then "ask" else "deny";
       read = "allow";
       ls = "allow";
       grep = "allow";
       find = "allow";
-      edit = "ask";
-      write = "ask";
+      edit = if project then "allow" else "ask";
+      write = if project then "allow" else "ask";
       subagent = "ask";
       bg_wait = "allow";
     };
   };
-in pkgs.runCommand "pi-team-profile" {} ''
+in pkgs.runCommand (if project then "pi-project-profile" else "pi-team-profile") {} ''
   mkdir -p "$out/agents" "$out/extensions/subagent" "$out/extensions/pi-permission-system"
   cp ${settings} "$out/settings.json"
   cp ${subagents} "$out/extensions/subagent/config.json"

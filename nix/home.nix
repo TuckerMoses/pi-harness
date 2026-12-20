@@ -1,9 +1,14 @@
 # No activation scripts, credential copies, or changes to stock Pi.
-{ pih, team }:
+{ pih, team, project }:
 { lib, config, ... }:
 let
   cfg = config.programs.pi-harness;
-  dir = ".local/share/pi-harness/team";
+  managed = name: source: let dir = ".local/share/pi-harness/${name}"; in {
+    "${dir}/AGENTS.md".text = cfg.team.instructions;
+    "${dir}/settings.json".source = "${source}/settings.json";
+    "${dir}/agents".source = "${source}/agents";
+    "${dir}/extensions".source = "${source}/extensions";
+  };
 in {
   options.programs.pi-harness = {
     enable = lib.mkEnableOption "the pih role launcher alongside Pi";
@@ -16,6 +21,7 @@ in {
       description = "Advisory Claude usage thresholds in percent. Does not enable inference.";
     };
     team.enable = lib.mkEnableOption "an independent, read-only planning profile";
+    project.enable = lib.mkEnableOption "a separate trusted working profile with supervised writer delegation";
     team.instructions = lib.mkOption {
       type = lib.types.lines;
       default = "";
@@ -32,14 +38,10 @@ in {
         notify < review && review < pause && pause < ceiling);
       message = "Pi usage thresholds require notify < review < pause < ceiling.";
     } {
-      assertion = !cfg.team.enable || cfg.team.instructions != "";
-      message = "The team profile requires explicit shared instructions.";
+      assertion = !(cfg.team.enable || cfg.project.enable) || cfg.team.instructions != "";
+      message = "Managed profiles require explicit shared instructions via team.instructions.";
     }];
-    home.file = lib.mkIf cfg.team.enable {
-      "${dir}/AGENTS.md".text = cfg.team.instructions;
-      "${dir}/settings.json".source = "${team}/settings.json";
-      "${dir}/agents".source = "${team}/agents";
-      "${dir}/extensions".source = "${team}/extensions";
-    };
+    home.file = (lib.optionalAttrs cfg.team.enable (managed "team" team))
+      // (lib.optionalAttrs cfg.project.enable (managed "project" project));
   };
 }

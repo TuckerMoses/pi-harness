@@ -22,6 +22,22 @@
     "ponytail": {"roles": ["engineer", "reviewer"], "kind": "prompt"},
     "codemode": {"roles": ["scout", "architect", "engineer", "tester", "researcher"], "kind": "builtin", "tools": ["codemode"]}
   },
+  "project": {
+    "orchestrator": ["permissions", "nicobailon"],
+    "architect": ["permissions"],
+    "scout": ["permissions"],
+    "general": ["permissions"],
+    "frontend": ["permissions", "guidance"],
+    "engineer": ["permissions"],
+    "tester": ["permissions"],
+    "reviewer": ["permissions"],
+    "researcher": ["permissions"]
+  },
+  "observers": {
+    "observe": {"model": "luna", "effort": "low"},
+    "verify": {"model": "sol", "effort": "low", "instruction": "Before reporting success for a state-changing action, independently inspect the resulting state. A notification about your action is not independent evidence. If you cannot verify, report unclear."},
+    "inspect-ui": {"model": "astra", "effort": "high"}
+  },
   "roles": {
     "general": {
       "model": "sol", "effort": "medium", "capabilities": ["inspect"],
