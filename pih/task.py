@@ -126,6 +126,36 @@ def pytest_result(output, name, tests=None):
         return proc.returncode
 
 
+def marker_probe(output, in_body):
+    # Post-hoc diagnostic, deliberately outside the upstream score and the blind Tester suite.
+    subject = 'fix(lib): update documentation' if in_body else 'fix(lib): clarify BREAKING CHANGE wording'
+    body = 'BREAKING CHANGE: incompatible' if in_body else 'Documentation only.'
+    expected = '2.0.0' if in_body else '1.2.4'
+    tests = f'''
+import subprocess
+
+
+def test_marker_location(tmp_path):
+    def git(*args):
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', *args],
+                       cwd=tmp_path, check=True)
+    git('init', '-q')
+    package = tmp_path / 'packages/lib'
+    package.mkdir(parents=True)
+    version = package / 'VERSION'
+    version.write_text('1.2.3')
+    git('add', '.')
+    git('commit', '-qm', 'chore(lib): baseline')
+    git('tag', 'v1.2.3')
+    (package / 'doc.txt').write_text('changed')
+    git('add', '.')
+    git('commit', '-qm', {subject!r}, '-m', {body!r})
+    subprocess.run(['python3', '/app/changelog_gen.py'], cwd=tmp_path, check=True)
+    assert version.read_text().strip() == {expected!r}
+'''
+    return pytest_result(output, CHANGELOG, tests.encode()) == 0
+
+
 def mutation_score(tests):
     reference = compute(Path(TASKS[CHANGELOG]['oracle']).read_bytes(), CHANGELOG)
     if not reference:
@@ -198,6 +228,10 @@ def controls(name):
         raise RuntimeError(f'{name}: negative control passed: quarantine task')
     if not grade(compute(Path(TASKS[name]['oracle']).read_bytes(), name), name):
         raise RuntimeError(f'{name}: reference failed: quarantine task')
+    if name == CHANGELOG:
+        healthy = compute(Path(TASKS[name]['oracle']).read_bytes(), name)
+        if not all(marker_probe(healthy, in_body) for in_body in (False, True)):
+            raise RuntimeError('marker controls disagree with reference')
     return f'{name}: no-op and malformed rejected, upstream oracle passed'
 
 

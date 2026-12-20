@@ -38,7 +38,7 @@ def cli():
     suite.add_argument('--replay', type=Path, help='local Shopping reference directory for a blind User replay')
     parser.add_argument('--repeats', default=1, type=int)
     parser.add_argument('--execute', type=int, metavar='REQUESTS', help='live trial limit, 1–4; MCP review takes one two-turn trial')
-    parser.add_argument('--claude-route', choices=['stock', 'bridge'], help='one explicit Fable document calibration')
+    parser.add_argument('--claude-route', choices=['stock', 'bridge'], help='one explicit Fable calibration')
     parser.add_argument('--confirm-no-overage', action='store_true', help='confirm paid credits/overage are disabled and included use is authorized')
     parser.add_argument('--team', action='store_true', help='opt-in read-only planning team (lead only)')
     parser.add_argument('--trusted', action='store_true', help='launch interactive Pi with host permissions')
@@ -114,9 +114,9 @@ def cli():
                 parser.error('task requires ' + task.role(args.task))
             names = [args.task]
         if args.claude_route:
-            if (args.task not in task.MANAGER or len(profiles) != 1 or args.package or args.repeats != 1
+            if (args.task not in fable.TASKS or len(profiles) != 1 or args.package or args.repeats != 1
                     or profiles[0]['model'] != 'claude-bridge/' + fable.MODEL or profiles[0]['effort'] != 'high'):
-                parser.error('Claude calibration requires one Manager document, --model fable, high, no interventions')
+                parser.error('Claude calibration requires one Manager document or changelog task, --model fable, high, no interventions')
             if args.execute is None:
                 print(json.dumps(dict(adapter=args.claude_route, model=fable.MODEL, task=args.task, tools=[],
                                       planned_trials=1, requires='first-party Max/Ultra login and explicit no-overage confirmation')))
@@ -205,5 +205,9 @@ def cli():
 if __name__ == '__main__':
     try:
         cli()
-    except (ValueError, RuntimeError, OSError, EOFError, subprocess.SubprocessError) as exc:
+    except subprocess.TimeoutExpired as exc:
+        sys.exit(f'pih: subprocess timed out after {exc.timeout}s; review any open claim before continuing')
+    except subprocess.SubprocessError:
+        sys.exit('pih: subprocess failed; command and output withheld')
+    except (ValueError, RuntimeError, OSError, EOFError) as exc:
         sys.exit(f'pih: {exc}')

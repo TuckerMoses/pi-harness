@@ -1,4 +1,4 @@
-"""Explicit single-document Fable calibration. A login check is not a billing cap."""
+"""Explicit single-turn Fable calibration. A login check is not a billing cap."""
 import json
 import os
 from pathlib import Path
@@ -13,6 +13,8 @@ import bench
 import cc_guard
 from cc_guard import MODEL
 import task
+
+TASKS = set(task.MANAGER) | {task.CHANGELOG, task.TESTER}
 
 
 def environment():
@@ -78,7 +80,7 @@ def stock(binary, profile, name):
         event = json.loads(line)
         cc_guard.inspect(event, receipt)
         if event.get('type') == 'result':
-            answer = event['result'].strip().encode()
+            answer = bench.submission(event['result'].strip(), name in task.OUTPUTS)
     if not receipt.get('completed'):
         raise RuntimeError('missing Claude result')
     return answer, receipt
@@ -103,7 +105,7 @@ def bridge(binary, profile, name):
         path = root / 'receipt.json'
         try:
             stdout = invoke(cmd, work, env)
-            answer, pi_usage = bench.extract(stdout, profile['model'], script=False)
+            answer, pi_usage = bench.extract(stdout, profile['model'], script=name in task.OUTPUTS)
             receipt = json.loads(path.read_text())
             if not receipt.get('completed'):
                 raise RuntimeError('missing bridge completion receipt')
@@ -118,25 +120,38 @@ def bridge(binary, profile, name):
         return answer, receipt
 
 
+def finish(db, key, name, answer, metrics):
+    passed = task.grade(task.compute(answer, name), name, metrics)
+    status = 'pass' if passed else 'fail'
+    with db:
+        db.execute('UPDATE trials SET status=?,metrics=? WHERE id=?', (status, json.dumps(metrics), key))
+    print(key, name, status, json.dumps(metrics), flush=True)
+
+
 def calibration(db, profile, name, engine):
-    if (name not in task.MANAGER or engine not in ('stock', 'bridge') or profile['model'] != 'claude-bridge/' + MODEL
+    if (name not in TASKS or engine not in ('stock', 'bridge') or profile['model'] != 'claude-bridge/' + MODEL
             or profile['packages'] or profile['effort'] != 'high' or profile['role'] != task.role(name)):
-        raise ValueError('requires a Fable 5.2 high document trial, no extensions')
-    binary, version = preflight()
+        raise ValueError('requires a supported Fable 5.2 high trial, no extensions')
     _, spec = next(bench.plan([profile], 1, name))
     stock_cli = engine == 'stock'
-    spec.update(protocol='claude-code-document' if stock_cli else 'pi-bridge-document', cli_version=version,
+    suffix = 'document' if name in task.MANAGER else 'changelog'
+    spec.update(protocol=('claude-code-' if stock_cli else 'pi-bridge-') + suffix,
                 profile=dict(profile, tools=[], children=[]))
     if stock_cli:
         spec['profile'].update(model='claude-code/' + MODEL, prompt='')
-    key = bench.trial_key(spec)
-    for raw, in db.execute('SELECT spec FROM trials'):
+    for previous_id, raw, status in db.execute('SELECT id,spec,status FROM trials'):
         previous = json.loads(raw)
         if previous.get('task') == name and previous.get('protocol') == spec['protocol']:
+            if status == 'submitted' and spec['revision'] == previous['revision']:
+                print(task.controls(name), flush=True)
+                program, raw_metrics = db.execute('SELECT program,metrics FROM trials WHERE id=?', (previous_id,)).fetchone()
+                return finish(db, previous_id, name, program, json.loads(raw_metrics))
             raise ValueError('this calibration arm was already attempted; see pih report')
     for provider in ('claude-code', 'claude-bridge'):
         bench.check_breaker(db, provider + '/' + MODEL)
     print(task.controls(name), flush=True)
+    binary, spec['cli_version'] = preflight()
+    key = bench.trial_key(spec)
     with db:
         db.execute('INSERT INTO trials VALUES (?,?,?, ?,NULL,NULL)',
                    (key, json.dumps(spec), 'running', int(time.time())))
@@ -149,9 +164,7 @@ def calibration(db, profile, name, engine):
         with db:
             db.execute("UPDATE trials SET status='interrupted',metrics=? WHERE id=?", (json.dumps(failed), key))
         raise
-    passed = task.grade(answer, name, metrics)
-    status = 'pass' if passed else 'fail'
     with db:
-        db.execute('UPDATE trials SET status=?,metrics=?,program=? WHERE id=?',
-                   (status, json.dumps(metrics), answer, key))
-    print(key, spec['protocol'], status, json.dumps(metrics), flush=True)
+        db.execute("UPDATE trials SET status='submitted',metrics=?,program=? WHERE id=?",
+                   (json.dumps(metrics), answer, key))
+    finish(db, key, name, answer, metrics)

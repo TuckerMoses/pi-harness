@@ -1,13 +1,16 @@
 import json
 import os
 import sys
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import bench
 import cc_guard
 import fable
+import task
 from profiles import resolve
 
 
@@ -34,6 +37,23 @@ class Fable(unittest.TestCase):
                 cc_guard.inspect(event, {'windows': {}})
         self.assertEqual(cc_guard.rates({'rateLimitType': 'seven_day', 'utilization': 0.42, 'resetsAt': 1000,
                                          'unrelated': 'ignored'}), {'seven_day': {'percent': 42, 'reset': 1000}})
+
+    def test_resume_grade_no_second_fable_request(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE trials(id TEXT PRIMARY KEY,spec TEXT,status TEXT,started INTEGER,metrics TEXT,program BLOB)')
+        args = (db, resolve('engineer', 'fable', effort='high'), task.CHANGELOG, 'stock')
+        with (patch('task.controls', return_value='fixture'), patch('fable.preflight', return_value=('fake', '2.1.353')),
+              patch('fable.stock', return_value=(b'echo test', {})) as stock, patch('task.grade', return_value=True),
+              patch('task.compute', side_effect=[RuntimeError('judge down'), b'fixture'])):
+            with self.assertRaisesRegex(RuntimeError, 'judge down'):
+                fable.calibration(*args)
+            fable.calibration(*args)
+            with self.assertRaisesRegex(ValueError, 'already attempted'):
+                fable.calibration(*args)
+            stock.assert_called_once()
+        self.assertEqual(db.execute('SELECT status FROM trials').fetchall(), [('pass',)])
+        self.assertEqual(bench.submission('```bash\necho test\n```', True), b'echo test')
 
     def test_real_bridge_fake_cli(self):
         # No credentials or real Claude process: SDK initialization and one scripted streaming turn.

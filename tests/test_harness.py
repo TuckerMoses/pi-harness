@@ -152,8 +152,10 @@ class TestBench(unittest.TestCase):
             t, e = tester[0][0], engineer[0][0]
             with self.assertRaises(ValueError):
                 bench.crosscheck(self.db, e, [t])
-            with patch('task.pytest_result', return_value=1) as check:
+            with patch('task.pytest_result', return_value=1) as check, patch('task.marker_probe', side_effect=[False, True]):
                 result = bench.crosscheck(self.db, t, [e])
+                self.assertFalse(result[0]['subject_only_patch'])
+                self.assertTrue(result[0]['body_major'])
                 check.assert_called_once_with(b'candidate', task.CHANGELOG, b'pytest')
                 self.assertTrue(result[0]['upstream'])
                 self.assertFalse(result[0]['independent'])

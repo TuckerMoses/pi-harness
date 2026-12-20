@@ -97,6 +97,26 @@ pih compare lead --task 24393-manager-0 --model fable --claude-route bridge
 
 Previews only. The operator must verify [included plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), [Fable eligibility](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan), available windows and **disabled paid overage/credits** before adding `--execute 1 --confirm-no-overage`. The flag is an attestation, not a billing switch. This narrow route requires the operator's existing first-party Max/Ultra login and CLI at `~/.local/bin/claude`. It checks account type and version, strips inherited provider configuration, launches one high-effort turn, rejects unexpected model or tool surfaces and does not automatically repeat a claim. It cannot see all account usage or guarantee a provider-side spending limit. `windows` only contains recognized numeric readings from the SDK; missing windows are unknown. Ordinary checks use a fake child only.
 
+### Fable high: matched changelog implementation and independent tests
+
+The explicit single-turn routes also support **only** the changelog Engineer and Tester tasks below, with the same plan requirements, no tools and an isolated offline grader. The examples are previews; do not add execution flags without verifying the account. Switching from `stock` to `bridge` changes the system prompt and launcher, not the task, model or requested effort.
+
+```sh
+pih compare engineer --task monorepo-changelog-cli --model fable --effort high --claude-route stock
+pih compare tester --task changelog-regression-tests --model fable --effort high --claude-route bridge
+```
+
+**RUN** Both implementations passed the upstream task. Both failed the **previously saved** independently generated Sol regression suite. The suite was written before the Fable trials and had already passed the reference and rejected all five seeded regressions. An attempted Pi/Fable Tester trial timed out after 150 seconds (usage unknown). No retry or stock Tester trial after the circuit breaker. Do not count this as a model answer or a complete paired test-writing comparison.
+
+| Changelog implementation | Upstream | Sol suite | Reported tokens | Seconds |
+| --- | --- | --- | ---: | ---: |
+| Standalone Fable high | pass | fail | 11,913 | 66.74 |
+| Pi/Fable high | pass | fail | 12,194 | 62.82 |
+| Pi/Sol medium, earlier baseline | pass | pass | 3,150 | 38.42 |
+| Pi/Sol medium, earlier Ponytail | pass | pass | 4,449 | 48.72 |
+
+The task requires a `BREAKING CHANGE` marker in the commit **body** for a major bump. Both Fable submissions also treated a mention in the subject as a major bump. `pih crosscheck` now reports two additional **post-hoc diagnostics**: a fix mentioning the phrase only in its subject should increment patch; a marker in the body should increment major. The upstream reference and both Sol submissions passed both. Both Fable submissions failed only the subject case. These diagnostics do not alter the original scores. This is evidence that the second suite adds coverage, not a general model ranking. Reported tokens and time are not comparable billing units across providers.
+
 ### Shopping outcome recognition
 
 [WebArena-Verified paired mutation and reproduction instructions](shopping.md). A scripted browser exercised the real site and a disposable copy with one omitted save. The reloaded cart contained one, zero and one item in the clean, defective and restored runs. Fresh Luna, Sol and Astra User sessions at low effort each interpreted both screenshot sequences correctly (6/6, 26,163 reported tokens). The evidence sentences were also checked manually. This easy pair does not discriminate between models or test whether a model would independently check persistence.

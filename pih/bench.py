@@ -57,6 +57,11 @@ def error_category(message):
     return 'unclassified'
 
 
+def submission(answer, script):
+    block = re.fullmatch(r'```(?:sh|bash)?\n(.*?)\n```', answer, flags=re.S)
+    return (block[1] if script and block else answer).encode()
+
+
 def extract(stdout, model, script=True):
     turns = []
     settled = False
@@ -77,10 +82,8 @@ def extract(stdout, model, script=True):
     if msg['provider'] + '/' + msg['model'] != model:
         raise RuntimeError('provider or model changed')
     answer = ''.join(c['text'] for c in msg['content'] if c['type'] == 'text').strip()
-    block = re.fullmatch(r'```(?:sh|bash)?\n(.*?)\n```', answer, flags=re.S)
-    program = block[1] if script and block else answer
     usage = {k: msg['usage'].get(k) for k in ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens')}
-    return program.encode(), usage
+    return submission(answer, script), usage
 
 
 def isolated_command(profile, tmp):
@@ -215,7 +218,9 @@ def crosscheck(db, tester_id, candidate_ids):
     for key in candidate_ids:
         code = task.compute(load(key, task.CHANGELOG), task.CHANGELOG)
         rows.append(dict(tester=tester_id, engineer=key, upstream=task.grade(code, task.CHANGELOG),
-                         independent=task.pytest_result(code, task.CHANGELOG, tests) == 0))
+                         independent=task.pytest_result(code, task.CHANGELOG, tests) == 0,
+                         subject_only_patch=task.marker_probe(code, False),
+                         body_major=task.marker_probe(code, True)))
     return rows
 
 
