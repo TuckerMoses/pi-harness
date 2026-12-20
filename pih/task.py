@@ -1,4 +1,4 @@
-"""Run the pinned TBLite JSONL task without a mutable Docker image or test installer."""
+"""Pinned one-shot tasks and independent controls; never run submitted code on the host."""
 import json
 from pathlib import Path
 import resource
@@ -12,6 +12,18 @@ TASKS = {**RUNTIME['tasks'], **{key: {'role': item['role'], 'revision': RUNTIME[
                                for key, item in FIXTURES.items()}}
 OUTPUTS = {'jsonl-aggregator': 'aggregates.json', 'monorepo-changelog-cli': 'changelog_gen.py'}
 DEFAULT = 'jsonl-aggregator'
+CHANGELOG = 'monorepo-changelog-cli'
+TESTER = 'changelog-regression-tests'
+TASKS[TESTER] = dict(TASKS[CHANGELOG], role='tester')
+# Single independent changes to the pinned oracle. Do not disclose these edits
+# or the upstream reference tests in the prompt sent to a test writer.
+MUTANTS = {
+    'direct_patch': (b'patch += 1', b'patch += 2'),
+    'feature_priority': (b'return 1 # Minor', b'return 0 # Minor'),
+    'transitive': (b'queue.append(child)', b'pass'),
+    'dependency_heading': (b'### Dependencies', b'### Changes'),
+    'root_notes': (b'[deps] update dependencies', b'[deps] unspecified'),
+}
 
 
 def role(name):
@@ -44,7 +56,7 @@ def limits():
 
 
 def compute(program, name=DEFAULT):
-    if name in FIXTURES:
+    if name in FIXTURES or name == TESTER:
         return program
     # No writable host mounts. Only return the bounded result file; nothing
     # created by the program (plugins, symlinks, etc.) reaches the grader.
@@ -63,26 +75,64 @@ def compute(program, name=DEFAULT):
     return proc.stdout
 
 
-def grade(output, name=DEFAULT):
-    if name in FIXTURES:
-        return matches(output, name)
+def pytest_result(output, name, tests=None):
     with TemporaryDirectory() as tmp:
+        verifier = TASKS[name]['verifier']
+        if tests is not None:
+            verifier = Path(tmp, 'test_outputs.py')
+            verifier.write_bytes(tests)
         args = isolate(RUNTIME['verifierPaths']) + ['--dir', '/app', '--chdir', '/app',
                 '--setenv', 'PATH', RUNTIME['tools'] + ':' + RUNTIME['git'],
-                '--ro-bind', TASKS[name]['verifier'], '/tests/test_outputs.py']
+                '--ro-bind', str(verifier), '/tests/test_outputs.py']
         if output:
             result = Path(tmp, OUTPUTS[name])
             result.write_bytes(output)
             args += ['--ro-bind', str(result), '/app/' + result.name]
         args += ['--', RUNTIME['verifierPython'], '-I', '-B', '-m', 'pytest', '-p', 'no:cacheprovider',
                  '-q', '/tests/test_outputs.py']
-        proc = subprocess.run(args, capture_output=True, env={}, timeout=20, preexec_fn=limits)
-        if proc.returncode not in (0, 1):
+        proc = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              env={}, timeout=20, preexec_fn=limits)
+        # Collection errors and empty suites fail qualification; neither kills a mutant.
+        if proc.returncode not in ((0, 1, 2, 5) if tests is not None else (0, 1)):
             raise RuntimeError(f'verifier failed ({proc.returncode})')
-        return proc.returncode == 0
+        return proc.returncode
+
+
+def mutation_score(tests):
+    reference = compute(Path(TASKS[CHANGELOG]['oracle']).read_bytes(), CHANGELOG)
+    if not reference:
+        raise RuntimeError('empty reference implementation')
+    healthy = pytest_result(reference, CHANGELOG, tests) == 0
+    killed = []
+    if healthy:
+        for key, (before, after) in MUTANTS.items():
+            if before not in reference:
+                raise RuntimeError('oracle no longer matches mutation: ' + key)
+            mutant = reference.replace(before, after, 1)
+            if pytest_result(mutant, CHANGELOG, tests) == 1:
+                killed.append(key)
+    return {'reference_pass': healthy, 'killed': killed, 'total': len(MUTANTS)}
+
+
+def grade(output, name=DEFAULT, metrics=None):
+    if name in FIXTURES:
+        return matches(output, name)
+    if name == TESTER:
+        score = mutation_score(output)
+        if metrics is not None:
+            metrics['mutation'] = score
+        return score['reference_pass'] and len(score['killed']) == score['total']
+    return pytest_result(output, name) == 0
 
 
 def controls(name):
+    if name == TESTER:
+        if grade(b'def test_noop(): pass', name) or grade(b'def test_broken(): assert False', name):
+            raise RuntimeError('non-discriminating test scored as a pass')
+        score = mutation_score(Path(TASKS[name]['verifier']).read_bytes())
+        if set(score['killed']) != set(MUTANTS):
+            raise RuntimeError(f'upstream suite did not reject all mutants: {score}')
+        return f'{name}: no-op and always-fail rejected; upstream tests killed {len(MUTANTS)} mutants'
     if name in FIXTURES:
         positive = json.dumps(FIXTURES[name]['expected']).encode()
         if not grade(positive, name) or grade(b'null', name) or grade(b'not json', name):
@@ -99,6 +149,14 @@ def prompt(name):
     if name in FIXTURES:
         return FIXTURES[name]['prompt']
     spec = TASKS[name]
+    if name == TESTER:
+        return ('Write black-box regression tests for the existing CLI described below. '
+                'Do NOT implement or modify it. Return only Python source for a pytest module, no fences. '
+                'Use pytest tmp_path to create disposable git repositories, set a local git name and email, '
+                'and run python3 /app/changelog_gen.py from each repository root. '
+                'Only Python standard library, pytest and git are available. Do not inspect the source. '
+                'The suite should accept correct behavior and fail on regressions.\n\nSpecification:\n' +
+                Path(spec['instruction']).read_text())
     hint = ''
     if 'inputs' in spec:
         with (Path(spec['inputs']) / 'records_1.jsonl').open() as file:

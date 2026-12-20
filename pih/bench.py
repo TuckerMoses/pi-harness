@@ -22,7 +22,8 @@ def plan(profiles, repeats, name=task.DEFAULT):
         raise ValueError('duplicate configurations')
     if any(p['role'] != task.role(name) for p in profiles):
         raise ValueError('task requires ' + task.role(name))
-    protocol = 'one-shot-json' if name in task.FIXTURES else 'one-shot-bash'
+    protocol = ('one-shot-json' if name in task.FIXTURES else
+                'one-shot-pytest' if name == task.TESTER else 'one-shot-bash')
     for i in range(repeats):
         for profile in profiles[::1 if i % 2 == 0 else -1]:
             spec = dict(profile=profile, repetition=i, task=name, protocol=protocol,
@@ -111,7 +112,7 @@ def infer(profile, name):
     if proc.returncode:
         category = error_category(proc.stderr.decode(errors='replace'))
         raise RuntimeError(f'Pi failed ({category}); not retrying or changing provider')
-    program, usage = extract(proc.stdout, profile['model'], name not in task.FIXTURES)
+    program, usage = extract(proc.stdout, profile['model'], name in task.OUTPUTS)
     return program, dict(seconds=elapsed, bytes=len(program), usage=usage)
 
 
@@ -150,6 +151,27 @@ def report(db):
                          role=profile['role'], model=profile['model'], effort=profile['effort'],
                          packages=profile['packages'], repetition=spec['repetition'],
                          metrics=json.loads(metrics) if metrics else None))
+    return rows
+
+
+def crosscheck(db, tester_id, candidate_ids):
+    """Re-evaluate saved engineer programs with an independent, qualified suite."""
+    def load(key, expected):
+        row = db.execute('SELECT spec,program,status FROM trials WHERE id=?', (key,)).fetchone()
+        if not row or row[2] not in ('pass', 'fail') or not row[1]:
+            raise ValueError('expected a completed trial with a saved submission')
+        spec = json.loads(row[0])
+        if spec['task'] != expected or spec['revision'] != task.TASKS[expected]['revision']:
+            raise ValueError('incompatible task or revision for ' + key)
+        return row[1]
+    tests = load(tester_id, task.TESTER)
+    if not task.grade(tests, task.TESTER):
+        raise ValueError('suite did not pass reference and mutation controls')
+    rows = []
+    for key in candidate_ids:
+        code = task.compute(load(key, task.CHANGELOG), task.CHANGELOG)
+        rows.append(dict(tester=tester_id, engineer=key, upstream=task.grade(code, task.CHANGELOG),
+                         independent=task.pytest_result(code, task.CHANGELOG, tests) == 0))
     return rows
 
 
@@ -211,9 +233,10 @@ def run(db, trials, budget):
                            (json.dumps(metrics), program, trial_id))
         else:
             metrics, program = json.loads(row[1]), row[2]
-        status = 'pass' if task.grade(task.compute(program, spec['task']), spec['task']) else 'fail'
+        passed = task.grade(task.compute(program, spec['task']), spec['task'], metrics)
+        status = 'pass' if passed else 'fail'
         with db:
-            db.execute('UPDATE trials SET status=? WHERE id=?', (status, trial_id))
+            db.execute('UPDATE trials SET status=?,metrics=? WHERE id=?', (status, json.dumps(metrics), trial_id))
         print(trial_id, profile['model'], profile['packages'], status, json.dumps(metrics), flush=True)
 
 

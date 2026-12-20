@@ -35,6 +35,12 @@ def cli():
     args = parser.parse_args()
     if args.execute is not None and args.entry != 'compare':
         parser.error('--execute is for compare only')
+    if args.entry == 'crosscheck':
+        if not 2 <= len(args.request) <= 9:
+            parser.error('crosscheck TESTER_ID ENGINEER_ID [up to seven more Engineer IDs]')
+        with closing(bench.ledger()) as db:
+            print(json.dumps(bench.crosscheck(db, args.request[0], args.request[1:]), indent=2))
+        return
     if args.entry == 'acknowledge':
         if len(args.request) != 1:
             parser.error('acknowledge requires a reviewed trial ID')

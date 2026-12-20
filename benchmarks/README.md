@@ -36,6 +36,18 @@ The second JSONL batch skipped the completed first claim. No Claude trial. Both 
 
 These check formatting and basic role suitability, not actual project performance or multi-agent coordination. No retries counted as successes. There is no evidence here for cross-model relative quality.
 
+### Independent test writing
+
+**RUN** `pih compare tester --execute 1` gave Sol (medium) the pinned monorepo specification and a request for black-box pytest tests. No implementation, prior conversation, oracle, mutants or grader appeared in its input. Trial `dd66eb94b0f8494ce435` used 1,343 input + 2,915 output tokens (no cache), 59.53 seconds. It passed the upstream reference and caught all five local regressions in patch version, feature precedence, transitive updates, dependency heading and release notes. Upstream pytest caught all five too. A trivial passing suite and an always-failing one were rejected. This is a local mutation test based on TBLite, not an official task score.
+
+**RUN** Both saved Engineer submissions passed the independent suite as well as upstream. Re-evaluate locally without inference or modifying the original outcomes:
+
+```sh
+pih crosscheck dd66eb94b0f8494ce435 6cbf7be3b8ee3dee98ad 95a3cf3f9a6a8f27088b
+```
+
+IDs are local; use `pih report` to select runs. The grader requalifies the tests, runs each candidate in disposable sandboxes and reports both outcomes. Same base model in different roles is context separation, not independent model diversity. Tests and candidates run together in the sandbox, so this is useful for regression evidence, not adversarial scoring.
+
 ### Context screening
 
 **RUN** `test_search_payload` compared four ways to find a known term in 500 markdown records. Every path returned the same marker. Cumulative JSON request bytes, including tool declarations and replayed history, using a scripted endpoint (not inference or billing):

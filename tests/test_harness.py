@@ -100,6 +100,23 @@ class TestBench(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(bench.plan(self.profiles, 1, name))
 
+    def test_crosscheck_requires_qualified_suite_and_matching_task(self):
+        tester = list(bench.plan([resolve('tester')], 1, task.TESTER))
+        engineer = list(bench.plan([resolve('engineer')], 1, task.CHANGELOG))
+        with patch('bench.infer', return_value=(b'pytest', {})), patch('task.compute', return_value=b'candidate'), patch('task.grade', return_value=True) as grade:
+            bench.run(self.db, tester + engineer, 2)
+            t, e = tester[0][0], engineer[0][0]
+            with self.assertRaises(ValueError):
+                bench.crosscheck(self.db, e, [t])
+            with patch('task.pytest_result', return_value=1) as check:
+                result = bench.crosscheck(self.db, t, [e])
+                check.assert_called_once_with(b'candidate', task.CHANGELOG, b'pytest')
+                self.assertTrue(result[0]['upstream'])
+                self.assertFalse(result[0]['independent'])
+            grade.return_value = False
+            with self.assertRaises(ValueError):
+                bench.crosscheck(self.db, t, [e])
+
     def test_circuit_breaker(self):
         first, second = self.queue[:2]
         with patch('bench.infer', side_effect=RuntimeError('incomplete response (quota_or_limit); review')) as infer:
