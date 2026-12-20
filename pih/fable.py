@@ -50,11 +50,44 @@ def preflight():
     return binary, version
 
 
-def invoke(cmd, cwd, env, data=None):
+# Sample before the old deadline. Only new, substantive content deltas can
+# extend the SAME turn. No reprieve for startup, keepalives or hung shutdown.
+DEADLINES = (120, 150, 180, 210, 240, 270, 300)
+
+
+def progress(path, stdout):
+    if path is not None:
+        return json.loads(path.read_text()) if path.is_file() else {'windows': {}}
+    receipt = {'windows': {}, 'launched': True}
+    # TimeoutExpired.output is cumulative and may end mid-record.
+    for line in (stdout or b'').split(b'\n')[:-1]:
+        if line:
+            cc_guard.inspect(json.loads(line), receipt)
+    return receipt
+
+
+def invoke(cmd, cwd, env, data=None, path=None):
     with subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True) as proc:
         try:
-            stdout, stderr = proc.communicate(data, timeout=150)
+            start = time.monotonic()
+            previous = 0
+            for i, deadline in enumerate(DEADLINES):
+                try:
+                    stdout, stderr = proc.communicate(data if not i else None,
+                                                      timeout=max(0, start + deadline - time.monotonic()))
+                    break
+                except subprocess.TimeoutExpired as exc:
+                    receipt = progress(path, exc.output)
+                    count = receipt.get('deltas', 0)
+                    # The SDK can emit an assistant record per block, before message_stop.
+                    terminal = receipt.get('completed') or receipt.get('ended_response')
+                    if i and (deadline == DEADLINES[-1] or count <= previous or terminal):
+                        reason = 'hard_limit' if deadline == DEADLINES[-1] else 'finalization' if terminal else 'no_progress'
+                        error = subprocess.TimeoutExpired('Claude trial', deadline)
+                        error.receipt = dict(receipt, timeout_reason=reason, deadline=deadline)
+                        raise error from None
+                    previous = count
         except BaseException:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -71,7 +104,8 @@ def invoke(cmd, cwd, env, data=None):
 
 def stock(binary, profile, name):
     with TemporaryDirectory() as tmp:
-        cmd = [binary, '-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--no-chrome',
+        cmd = [binary, '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+               '--safe-mode', '--no-chrome',
                '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence',
                '--model', MODEL, '--effort', 'high', '--max-turns', '1']
         stdout = invoke(cmd, tmp, environment(), task.prompt(name).encode())
@@ -104,13 +138,13 @@ def bridge(binary, profile, name):
         cmd = bench.one_shot_command(profile, work, task.prompt(name))
         path = root / 'receipt.json'
         try:
-            stdout = invoke(cmd, work, env)
+            stdout = invoke(cmd, work, env, path=path)
             answer, pi_usage = bench.extract(stdout, profile['model'], script=name in task.OUTPUTS)
             receipt = json.loads(path.read_text())
             if not receipt.get('completed'):
                 raise RuntimeError('missing bridge completion receipt')
         except BaseException as exc:
-            if path.is_file():
+            if path.is_file() and not hasattr(exc, 'receipt'):
                 try:
                     exc.receipt = json.loads(path.read_text())
                 except (OSError, ValueError):
@@ -151,6 +185,7 @@ def calibration(db, profile, name, engine):
         bench.check_breaker(db, provider + '/' + MODEL)
     print(task.controls(name), flush=True)
     binary, spec['cli_version'] = preflight()
+    spec['deadlines_seconds'] = DEADLINES
     key = bench.trial_key(spec)
     with db:
         db.execute('INSERT INTO trials VALUES (?,?,?, ?,NULL,NULL)',

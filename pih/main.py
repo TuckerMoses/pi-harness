@@ -154,7 +154,8 @@ def cli():
                 parser.error('Claude calibration requires one Manager document or changelog task, --model fable, high, no interventions')
             if args.execute is None:
                 print(json.dumps(dict(adapter=args.claude_route, model=fable.MODEL, task=args.task, tools=[],
-                                      planned_trials=1, requires='first-party Max/Ultra login and explicit no-overage confirmation')))
+                                      planned_trials=1, deadlines_seconds=fable.DEADLINES,
+                                      requires='first-party Max/Ultra login and explicit no-overage confirmation')))
                 return
             if args.execute != 1 or not args.confirm_no_overage:
                 parser.error('requires --execute 1 and --confirm-no-overage; no automated billing cap')

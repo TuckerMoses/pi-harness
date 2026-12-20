@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 from uuid import UUID
 
 MODEL = 'claude-fable-5-2'
@@ -46,10 +47,21 @@ def inspect(event, receipt):
         if event.get('tools') or event.get('mcp_servers') or event.get('model') != MODEL:
             raise RuntimeError('unexpected Claude tool surface or model')
         receipt['initialized'] = True
+    if kind == 'stream_event':
+        step = event.get('event', {})
+        if step.get('type') == 'message_start':
+            receipt['started_response'] = True
+        if step.get('type') == 'content_block_delta':
+            delta = step.get('delta', {})
+            if delta.get('text') or delta.get('thinking'):
+                receipt['deltas'] = receipt.get('deltas', 0) + 1
+        if step.get('type') == 'message_stop':
+            receipt['ended_response'] = True
     if kind == 'assistant':
         msg = event['message']
         if msg.get('model') != MODEL or any(p['type'].endswith('tool_use') for p in msg['content']):
             raise RuntimeError('unexpected Claude assistant model or action')
+        receipt['assistant_seen'] = True
     if kind == 'rate_limit_event':
         info = event['rate_limit_info']
         if info.get('isUsingOverage') or info.get('status') == 'rejected':
@@ -60,7 +72,6 @@ def inspect(event, receipt):
                 or event.get('subtype') != 'success' or event.get('num_turns') != 1
                 or set(event.get('modelUsage', {})) != {MODEL}):
             raise RuntimeError('expected one successful Fable turn')
-        receipt['completed'] = True
         tokens = event['usage']
         usage = {dest: tokens.get(src, 0) for dest, src in [('input', 'input_tokens'), ('output', 'output_tokens'),
                  ('cacheRead', 'cache_read_input_tokens'), ('cacheWrite', 'cache_creation_input_tokens')]}
@@ -68,6 +79,15 @@ def inspect(event, receipt):
             raise RuntimeError('unexpected usage')
         usage['totalTokens'] = sum(usage.values())
         receipt['usage'] = usage
+        receipt['completed'] = True
+
+
+def checkpoint(base, receipt):
+    # The parent may kill the whole group at any point. Never persist CLI
+    # messages, arguments, account identifiers, reasoning or partial answers.
+    tmp = base / 'receipt.tmp'
+    tmp.write_text(json.dumps(receipt))
+    tmp.replace(base / 'receipt.json')
 
 
 def main():
@@ -76,14 +96,20 @@ def main():
     # Even a second SDK spawn cannot launch a second Claude process for this trial.
     (base / 'claimed').touch(exist_ok=False)
     binary, env = json.loads((base / 'launch.json').read_text())
-    receipt = {'windows': {}}
+    receipt = {'windows': {}, 'launched': True}
     with subprocess.Popen([binary, *flags], env=env, stdout=subprocess.PIPE) as proc:
         try:
+            checkpoint(base, receipt)
+            last = 0
             for line in proc.stdout:
                 event = json.loads(line)
                 inspect(event, receipt)
-                if event['type'] == 'result':
-                    (base / 'receipt.json').write_text(json.dumps(receipt))
+                now = time.monotonic()
+                if (event['type'] in ('system', 'assistant', 'rate_limit_event', 'result') or now - last >= 1
+                        or receipt.get('deltas') == 1
+                        or (event.get('event') or {}).get('type') in ('message_start', 'message_stop')):
+                    checkpoint(base, receipt)
+                    last = now
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
         finally:

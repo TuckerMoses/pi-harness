@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import sqlite3
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -55,6 +56,70 @@ class Fable(unittest.TestCase):
         self.assertEqual(db.execute('SELECT status FROM trials').fetchall(), [('pass',)])
         self.assertEqual(bench.submission('```bash\necho test\n```', True), b'echo test')
 
+    def test_one_process_deadlines(self):
+        # Deterministic clock boundaries, no sleeps or real process signals.
+        partial = {'type': 'stream_event', 'event': {'type': 'content_block_delta',
+                                                     'delta': {'text': 'private content'}}}
+        line = json.dumps(partial).encode() + b'\n'
+        for bridge in (True, False):
+            for counts, reason in [([1, 2], None), ([1, 1], 'no_progress'), ([0, 0], 'no_progress'),
+                                   ([1, 2], 'finalization'), (list(range(1, 8)), 'hard_limit')]:
+                with (TemporaryDirectory() as tmp, patch('fable.subprocess.Popen') as popen,
+                      patch('fable.os.killpg') as kill):
+                    path = Path(tmp) / 'receipt.json' if bridge else None
+                    proc = popen.return_value.__enter__.return_value
+                    proc.returncode = 0
+                    stream = iter(enumerate(counts))
+
+                    def wait(data, timeout):
+                        i, n = next(stream, (None, None))
+                        if n is None:
+                            return b'complete', b''
+                        events = line * n + b'{"type":"keepalive"}\n' * i
+                        if i and reason == 'finalization':
+                            events += b'{"type":"stream_event","event":{"type":"message_stop"}}\n'
+                        if path:
+                            cc_guard.checkpoint(Path(tmp), fable.progress(None, events))
+                        raise subprocess.TimeoutExpired('private prompt', timeout,
+                                                        output=b'' if path else events + b'{"incomplete')
+
+                    proc.communicate.side_effect = wait
+                    if reason:
+                        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                            fable.invoke(['fixture'], tmp, {}, b'prompt', path)
+                        error = caught.exception
+                        self.assertEqual(error.timeout, 300 if reason == 'hard_limit' else 150)
+                        self.assertEqual(error.receipt['timeout_reason'], reason)
+                        self.assertNotIn('private', str(error) + json.dumps(error.receipt))
+                        kill.assert_called_once()
+                    else:
+                        self.assertEqual(fable.invoke(['fixture'], tmp, {}, b'prompt', path), b'complete')
+                        kill.assert_not_called()
+                    popen.assert_called_once()
+                    self.assertEqual([c.args[0] for c in proc.communicate.call_args_list if c.args[0]], [b'prompt'])
+
+    def test_tester_timeout_blocks_both_routes(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE trials(id TEXT PRIMARY KEY,spec TEXT,status TEXT,started INTEGER,metrics TEXT,program BLOB)')
+        args = (db, resolve('tester', 'fable', effort='high'), task.TESTER)
+        error = subprocess.TimeoutExpired('fixture', 150)
+        error.receipt = {'initialized': True, 'deltas': 2, 'timeout_reason': 'no_progress'}
+        with (patch('task.controls', return_value='fixture'), patch('fable.preflight', return_value=('fake', '2.1.353')),
+              patch('fable.bridge', side_effect=error) as bridge, patch('fable.stock') as stock):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                fable.calibration(*args, 'bridge')
+            with self.assertRaisesRegex(ValueError, 'already attempted'):
+                fable.calibration(*args, 'bridge')
+            with self.assertRaisesRegex(RuntimeError, 'blocked by'):
+                fable.calibration(*args, 'stock')
+            bridge.assert_called_once()
+            stock.assert_not_called()
+        status, raw = db.execute('SELECT status,metrics FROM trials').fetchone()
+        self.assertEqual(status, 'interrupted')
+        self.assertEqual(json.loads(raw)['deltas'], 2)
+        self.assertNotIn('usage', json.loads(raw))
+
     def test_real_bridge_fake_cli(self):
         # No credentials or real Claude process: SDK initialization and one scripted streaming turn.
         with TemporaryDirectory() as tmp:
@@ -90,8 +155,10 @@ for line in sys.stdin:
     break
 ''')
             binary.chmod(0o700)
-            with patch('task.prompt', return_value='offline fixture'), patch.dict(os.environ, HOME=tmp):
-                answer, receipt = fable.bridge(binary, resolve('lead', 'fable'), '24366-manager-0')
+            with patch.dict(os.environ, HOME=tmp):
+                answer, receipt = fable.bridge(binary, resolve('tester', 'fable', effort='high'), task.TESTER)
+            self.assertTrue(receipt['initialized'] and receipt['started_response'] and receipt['ended_response'])
+            self.assertEqual(receipt['deltas'], 1)
             self.assertEqual(answer, b'fixture')
             self.assertEqual(receipt['usage'], receipt['pi_usage'])
             self.assertEqual(receipt['usage']['totalTokens'], 11)

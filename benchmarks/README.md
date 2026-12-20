@@ -108,6 +108,10 @@ pih compare tester --task changelog-regression-tests --model fable --effort high
 
 **RUN** Both implementations passed the upstream task. Both failed the **previously saved** independently generated Sol regression suite. The suite was written before the Fable trials and had already passed the reference and rejected all five seeded regressions. An attempted Pi/Fable Tester trial timed out after 150 seconds (usage unknown). No retry or stock Tester trial after the circuit breaker. Do not count this as a model answer or a complete paired test-writing comparison.
 
+**Timeout follow-up (offline).** The old runner saved the bridge receipt only on completion. There is no evidence distinguishing startup delay, a long generation and a stall for the interrupted Tester. Both calibration routes now sample at 120 s and check at 150 s, then at 30 s intervals up to 300 s. Only additional text or thinking deltas extend the same in-flight turn. A keepalive alone cannot extend it; no new prompt, process, retry or provider fallback. The bridge checkpoints phase flags, delta counts and recognized usage windows, never partial content. Only a validated result supplies token usage. An interrupted claim still blocks both routes; acknowledging a claim does not authorize replaying that arm.
+
+**RUN:** actual Pi/bridge with the Tester prompt, scripted Claude child and scaled 2/4/6/8-second boundaries. A streaming reply completed at 5.33 s; a child stalled after message start stopped at 4.02 s with `no_progress` and no invented token count. [Regression tests](../tests/test_fable.py) also cover both routes' deadlines, finalization, hard stop and shared breaker. This is not a new Fable inference or proof of the original cause.
+
 | Changelog implementation | Upstream | Sol suite | Reported tokens | Seconds |
 | --- | --- | --- | ---: | ---: |
 | Standalone Fable high | pass | fail | 11,913 | 66.74 |
