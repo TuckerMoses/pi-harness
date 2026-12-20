@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import bench
 import delegation
 import evidence
+import limits
 import pair
 import sessions
 import task
@@ -19,7 +20,7 @@ from profiles import PROFILES, RUNTIME, command, resolve, route, subscription, t
 def cli():
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog='pih', description='Role launcher and benchmark planner. Preview by default.')
-    parser.add_argument('entry', nargs='?', default='auto', help='auto, ROLE, pair, check, compare ROLE, crosscheck, acknowledge, summary, report or roles')
+    parser.add_argument('entry', nargs='?', default='auto', help='auto, ROLE, pair, check, compare ROLE, crosscheck, acknowledge, limits, summary, report or roles')
     parser.add_argument('request', nargs='*')
     parser.add_argument('--model', help='alias or provider/model')
     parser.add_argument('--effort', choices=['low', 'medium', 'high', 'xhigh'])
@@ -46,6 +47,9 @@ def cli():
         parser.error('comparison does not launch or resume a trusted interactive session')
     if not 1 <= args.repeats <= 20:
         parser.error('choose 1–20 repetitions')
+    if args.entry == 'limits':
+        limits.report(args.request)
+        return
     if args.entry == 'crosscheck':
         if not 2 <= len(args.request) <= 9:
             parser.error('crosscheck TESTER_ID ENGINEER_ID [up to seven more Engineer IDs]')

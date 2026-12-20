@@ -48,6 +48,12 @@ pih --trusted --team lead 'Trace the API consumers and propose a migration'
 
 The pinned Intercom broker works, but a busy non-interactive Nicobailon child sends an automatic refusal instead of showing its model the question. A broker receipt or even a reply is not sufficient proof of communication. The RPC pilot waits for the recipient's model response before advancing; an unanswered turn stops the exchange. `nix flake check` exercises this with real Pi processes and a scripted endpoint.
 
+## Subscription readings
+
+`pih limits codex` explicitly requests `account/rateLimits/read` from an installed [Codex app-server](https://developers.openai.com/codex/app-server/), over stdio, in a temporary directory. It does not start a thread. This is the Codex CLI's account, **not proof that Pi uses the same account**. It does not read either credential file directly. No account call runs during builds or ordinary previews.
+
+`pih limits claude` reports an optional cached reading, never starts Claude, and never enables inference. An operator who already runs a Claude Code [status line](https://code.claude.com/docs/en/statusline) can pass just the two usage windows to `pih limits capture-claude` via `jq -c '.rate_limits | {five_hour,seven_day}'`. This command reads stdin and writes the two numeric readings locally. No hook is installed. The optional Home Manager `programs.pi-harness.usagePolicy` sets increasing `notify`, `review`, `pause`, `ceiling` percentages. The larger window utilization controls the advisory. Missing/reset readings and those received over five minutes ago are inconclusive. Even a newly received value can be cached upstream and doesn't cover separate model limits, concurrent consumption or usage credits. No automatic billing authorization follows from these readings.
+
 ## Trials
 
 [Benchmark protocol and results](benchmarks/README.md). Plan a paired comparison without spending anything:
