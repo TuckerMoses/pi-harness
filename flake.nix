@@ -36,6 +36,7 @@
       };
       packages.${system} = extensions // {
         inherit pi bridge pih team;
+        shopping-reference = import ./nix/shopping.nix { inherit pkgs; };
         default = pih;
       };
     };
