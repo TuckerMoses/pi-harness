@@ -20,5 +20,10 @@ in pkgs.writeShellScriptBin "context-lab" ''
   export PIH_RUNTIME=${pih.runtime} PYTHONPATH=${../pih}:${cb}/src TIKTOKEN_CACHE_DIR=${cb}/encoding
   export CB_REV=${rev} TODO_SOURCE=${../extensions/todo-compact.ts}
   export LIVE_COMPACT=${extensions.live-compact}/src/extension.js BILLION=${extensions.billion}/dist/agent/billion-context.js
+  if [ "''${1:-}" = --retention ]; then
+    [ "$#" = 1 ] || { echo 'The scripted retention rehearsal takes no other arguments.' >&2; exit 2; }
+    export RECOVERY_SOURCE=${../extensions/recovery.ts} PYTHONPATH=${../benchmarks}:$PYTHONPATH
+    exec ${python}/bin/python3 -Bs ${../benchmarks/retention.py}
+  fi
   exec ${python}/bin/python3 -Bs ${../benchmarks/context.py} "$@"
 ''

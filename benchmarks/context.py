@@ -20,7 +20,7 @@ import bench
 from profiles import resolve, subscription
 
 
-ARMS = ('intact', 'todo', 'live', 'compact', 'memory', 'billion', 'billion-late')
+ARMS = ('intact', 'todo', 'live', 'compact', 'memory', 'billion', 'billion-late', 'billion-99')
 KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens']
 SOURCE = '''
 import { Type } from 'typebox';
@@ -122,7 +122,7 @@ class Script(Probe):
         self.wfile.write(b'data: [DONE]\n\n')
 
 
-def launch(root, profile, arm, update, server):
+def workspace(root, profile, server):
     work = root / 'work'
     work.mkdir()
     env = bench.clean_env()
@@ -136,7 +136,11 @@ def launch(root, profile, arm, update, server):
         }}}))
     else:
         subscription(profile, root, env)
-    cmd = bench.isolated_command(profile, work)
+    return bench.isolated_command(profile, work), work, env
+
+
+def launch(root, profile, arm, update, server):
+    cmd, work, env = workspace(root, profile, server)
     if arm in ('compact', 'memory'):
         path = work / '.pi/settings.json'
         settings = json.loads(path.read_text())
@@ -161,6 +165,8 @@ def launch(root, profile, arm, update, server):
         cfg = {'pi': {'subagents': False}, 'autoUpdate': False}
         if arm == 'billion-late':
             cfg.update(compress={'nudgeGrowthTokens': 245000})
+        if arm == 'billion-99':
+            cfg.update(compress={'emergencyThresholdPercent': '99%'})
         (root / 'bili.json').write_text(json.dumps(cfg))
         cmd += ['-e', os.environ['BILLION']]
         env.update(BILI_CONFIG_FILE=str(root / 'bili.json'), ACP_AUTO_UPDATE='0', ACP_LOG_FILE='off')
@@ -265,6 +271,8 @@ def control(arm, data):
             assert metrics['edits'] == 0 and len(prefix) == len(before)
         print(json.dumps(dict(scripted=arm, edits=metrics['edits'], prompt_estimates=[r['input'] for r in calls],
                               stable_message_tokens=sum(count_tokens(content(m)) for m in prefix),
+                              truncated_roles=[[m['role'] for m in req['messages']
+                                                if '[truncated for context space]' in content(m)] for req in history],
                               opening_present=any(data[0][-160:] in content(m) for m in after),
                               opening_middle=any(data[0][len(data[0])//2:len(data[0])//2+160] in content(m) for m in after),
                               tools=[t['function']['name'] for t in history[0]['tools']])))
