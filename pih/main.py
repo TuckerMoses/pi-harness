@@ -1,6 +1,5 @@
 import argparse
 from contextlib import closing
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +11,7 @@ import bench
 import delegation
 import evidence
 import pair
+import sessions
 import task
 from profiles import PROFILES, RUNTIME, command, resolve, route, subscription, team_profile, team_environment, variants
 
@@ -35,7 +35,7 @@ def cli():
     parser.add_argument('--execute', type=int, metavar='REQUESTS', help='live trial limit, 1–4; MCP review takes one two-turn trial')
     parser.add_argument('--team', action='store_true', help='opt-in read-only planning team (lead only)')
     parser.add_argument('--trusted', action='store_true', help='launch interactive Pi with host permissions')
-    parser.add_argument('--continue', action='store_true', dest='resume', help='resume last explicit role here')
+    parser.add_argument('--continue', action='store_true', dest='resume', help='resume newest matching role and launch profile here')
     args = parser.parse_args()
     changes = dict(model=args.against, effort=args.against_effort, add=args.add_package,
                    remove=args.remove_package, replace=args.replace_package)
@@ -121,23 +121,27 @@ def cli():
     request = ' '.join(args.request)
     if role not in PROFILES['roles'] and role not in PROFILES['aliases'] and role != 'auto':
         request, role = (role + ' ' + request).strip(), 'auto'
-    if role == 'auto':
-        if args.resume:
-            parser.error('resume requires the original role')
-        if not request and sys.stdin.isatty():
-            request = input('What would you like to do? ').strip()
-        role = route(request)
-    profile = resolve(role, args.model, args.package, args.effort)
-    if args.team:
-        if profile['role'] != 'orchestrator' or args.model or args.package or args.effort:
-            parser.error('--team requires lead with no overrides')
-        profile = team_profile()
+    if args.resume:
+        if args.model or args.package or args.effort:
+            parser.error('resume restores the previous profile; overrides require a new session')
+        profile, transcript = sessions.resume(role, args.team)
+    else:
+        if role == 'auto':
+            if not request and sys.stdin.isatty():
+                request = input('What would you like to do? ').strip()
+            role = route(request)
+        profile = resolve(role, args.model, args.package, args.effort)
+        if args.team:
+            if profile['role'] != 'orchestrator' or args.model or args.package or args.effort:
+                parser.error('--team requires lead with no overrides')
+            profile = team_profile()
     if not args.trusted:
         print(json.dumps(profile, indent=2))
         return
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error('interactive terminal required')
-    if profile['role'] == 'user' or any(PROFILES['packages'][k]['kind'] == 'delegation' for k in args.package):
+    if profile['role'] == 'user' or (not args.team and any(
+            PROFILES['packages'][k]['kind'] == 'delegation' for k in profile['packages'])):
         parser.error('User unavailable; delegation is restricted to the managed --team lead profile')
     if request.startswith('@'):
         parser.error('attachment expansion not supported by launcher')
@@ -152,13 +156,9 @@ def cli():
     if 'guidance' in profile['packages']:
         env['PATH'] = RUNTIME['guidanceBin'] + os.pathsep + env['PATH']
     subscription(profile, Path.cwd(), env)
-    key = hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
-    session_role = 'team' if args.team else profile['role']
-    sessions = Path.home() / '.local/state/pi-harness/sessions' / session_role / key
-    sessions.mkdir(parents=True, exist_ok=True)
-    cmd = command(profile) + ['--session-dir', str(sessions)]
+    cmd = command(profile) + ['--session-dir', str(sessions.directory(profile, args.team))]
     if args.resume:
-        cmd += ['--continue']
+        cmd += ['--session', str(transcript)]
     if request:
         cmd += ['--', request]
     print(f"{profile['role']} · {profile['model']} · {profile['effort']} · trusted host", flush=True)
