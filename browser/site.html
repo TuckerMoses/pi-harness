@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Night garden</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; background: #132635; color: #f5eed5; font: 20px 'DejaVu Sans', sans-serif; }
+  main { margin: 72px auto; width: 440px; padding: 40px; border: 2px solid #537579; border-radius: 20px; }
+  h1 { margin: 0; font-size: 36px; }
+  p { color: #bed2db; }
+  button { font: inherit; border-radius: 12px; padding: 14px 22px; background: #f1df9e; color: #132635; border: 0; }
+  button[aria-pressed=true] { background: #97e2bd; }
+</style>
+<main>
+  <h1>Night garden</h1>
+  <p>Lantern station &middot; West path</p>
+  <button aria-pressed="false">Light lantern</button>
+</main>
+<script>
+  const button = document.querySelector('button');
+  button.onclick = () => {
+    button.setAttribute('aria-pressed', 'true');
+    button.textContent = 'Lantern lit';
+  };
+</script>
+</html>
