@@ -16,7 +16,7 @@ let
         mv manifest package.json
         ${pkgs.jq}/bin/jq --slurpfile manifest package.json '
           .version = $manifest[0].version | .packages[""] = $manifest[0] |
-          .packages |= with_entries(select(.value.dev != true and .value.peer != true))
+          .packages |= with_entries(select(.value.dev != true and .value.peer != true and .value.link != true))
         ' ${lock} > package-lock.json
       '';
       npmFlags = [ "--ignore-scripts" "--legacy-peer-deps" ];
@@ -27,6 +27,26 @@ let
       '';
     };
 in {
+  context = pkgs.runCommand "context-mode-2.2.22" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/context-mode/-/context-mode-2.2.22.tgz";
+      hash = "sha512-XEtnhYmh5AYNgLq6e/T1uuh12XtvF25fp0+M3UUP8ULXYRtrJ7Ec8QdMzGPg5RCvi8+s9qIhR29cJq16/+DUGA==";
+    };
+  } ''
+    mkdir "$out"
+    tar -xf "$src" -C "$out" --strip-components=1
+    test -s "$out/pi/index.js"
+  '';
+  billion = npm {
+    pname = "billion-context";
+    version = "0.1.219";
+    url = "https://registry.npmjs.org/billion-context/-/billion-context-0.1.219.tgz";
+    hash = "sha512-Ax/9CVu3ktR2Iva+lmquFxu2XBHM1oQhAwRkG8c/au/fSRv13+VGo8vruOVnZB+Jzyk/EySP502XcE8PFm394Q==";
+    repo = "ranxianglei/billion-context";
+    rev = "9c4e7d4b4e6df7272387fee4f18ad6fac55d2c8b";
+    lockHash = "sha256-gLygk16H8pYUVmnKsETB1FFcpk+fIBDgfjb1NSvRbHk=";
+    npmDepsHash = "sha256-YZe5ECaDs0ieXIe7sX4483FVztKjKcbAr/eDzzjKvu4=";
+  };
   permissions = import ./permissions.nix { inherit pkgs; };
   nicobailon = npm {
     pname = "pi-subagents";

@@ -16,7 +16,8 @@ class ToolProbe(Probe):
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.server.history.append(req)
-        call = self.server.tool if len(self.server.history) == 1 else None
+        calls = self.server.calls
+        call = calls[len(self.server.history) - 1] if len(self.server.history) <= len(calls) else None
         self.respond(req, call, 'done')
 
 
@@ -24,7 +25,7 @@ class TestPackages(unittest.TestCase):
     def invoke(self, role, package, tool=None):
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), ToolProbe) as endpoint:
             endpoint.history = []
-            endpoint.tool = tool
+            endpoint.calls = tool if isinstance(tool, list) else ([tool] if tool else [])
             agent = Path(tmp, '.pi/agent')
             agent.mkdir(parents=True)
             (agent / 'models.json').write_text(json.dumps({'providers': {'fixture': {
@@ -42,11 +43,21 @@ class TestPackages(unittest.TestCase):
             work = Path(tmp, 'work')
             work.mkdir()
             (work / 'file.private').write_text('DENIED_CONTENT')
+            (work / 'ledger.md').write_text(''.join(
+                f'## Record {i}\n\n' + ('coriander shipment fixed: LARCH442' if i == 25 else 'available for pickup ' * 8) + '\n\n'
+                for i in range(500)))
             (work / 'pyproject.toml').write_text('[tool.pyright]\n')
             (work / 'source.py').write_text('def answer(): return 42\n')
             (work / 'main.py').write_text('from source import answer\nprint(answer())\n')
-            cmd = command(resolve(role, 'fixture/test', [package], 'off'))
+            packages = [package] if package else []
+            cmd = command(resolve(role, 'fixture/test', packages, 'off'))
             env = dict(HOME=tmp, PATH=os.environ['PATH'], PI_OFFLINE='1', PI_CODING_AGENT_DIR=str(agent))
+            if package == 'context':
+                env['CONTEXT_MODE_DATA_DIR'] = str(Path(tmp, 'context-db'))
+            if package == 'billion':
+                cfg = Path(tmp, 'bili.json')
+                cfg.write_text(json.dumps({'pi':{'subagents':False},'autoUpdate':False}))
+                env.update(BILI_CONFIG_FILE=str(cfg), ACP_AUTO_UPDATE='0', ACP_LOG_FILE='off')
             threading.Thread(target=endpoint.serve_forever, daemon=True).start()
             try:
                 proc = subprocess.run([*cmd, '--mode', 'json', '--no-session', 'fixture'], cwd=work,
@@ -57,13 +68,32 @@ class TestPackages(unittest.TestCase):
             self.assertTrue(endpoint.history, proc.stderr[:450])
             req = endpoint.history[0]
             actual = {t['function']['name'] for t in req.get('tools', [])}
-            self.assertEqual(actual, set(resolve(role, packages=[package])['tools']), proc.stderr[:450])
+            self.assertEqual(actual, set(resolve(role, packages=packages)['tools']), proc.stderr[:450])
             if tool:
-                self.assertEqual(len(endpoint.history), 2, proc.stderr[:450])
+                self.assertEqual(len(endpoint.history), 1 + len(endpoint.calls), proc.stderr[:450])
                 if package == 'permissions':
                     result, = [json.loads(line) for line in proc.stdout.split(b'\n') if line and json.loads(line)['type'] == 'tool_execution_end']
                     return result
+            self.scenario_bytes = sum(len(json.dumps(r).encode()) for r in endpoint.history)
+            self.stderr = proc.stderr
             return str(endpoint.history[-1]['messages'])
+
+    def test_search_payload(self):
+        # Measure serialized request bytes, NOT token counts or task quality.
+        for label, package, calls in [
+            ('read', None, [('read', {'path':'ledger.md'})]),
+            ('grep', None, [('grep', {'path':'ledger.md','pattern':'coriander'})]),
+            ('codemode', 'codemode', [('codemode', {'code': 'console.log(await tools.grep({path:"ledger.md",pattern:"coriander"}))'})]),
+            ('context', 'context', [('ctx_index', {'path':'ledger.md'}), ('ctx_search', {'queries':['coriander']})]),
+        ]:
+            with self.subTest(label=label):
+                result = self.invoke('scout', package, calls)
+                self.assertTrue('LARCH442' in result, result[-440:])
+                print('payload', label, self.scenario_bytes, 'bytes')
+
+    def test_billion(self):
+        self.invoke('general', 'billion')
+        self.assertNotIn(b'Failed to load extension', self.stderr)
 
     def test_permissions(self):
         denied = self.invoke('code', 'permissions', ('read', {'path':'file.private'}))

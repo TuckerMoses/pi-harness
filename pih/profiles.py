@@ -71,7 +71,11 @@ def command(profile):
         cmd += ['--no-tools']
     for package in profile['packages']:
         kind = PROFILES['packages'][package]['kind']
-        if kind in ('prompt', 'skill'):
+        if kind == 'lab':
+            if provider != 'fixture':
+                raise ValueError(f'{package} is restricted to isolated fixture tests')
+            cmd += ['-e', os.environ['TEST_' + package.upper()]]
+        elif kind in ('prompt', 'skill'):
             cmd += ['--skill' if kind == 'skill' else '--append-system-prompt', RUNTIME['extensions'][package]]
         else:
             cmd += ['-e', 'builtin:' + package if kind == 'builtin' else RUNTIME['extensions'][package]]

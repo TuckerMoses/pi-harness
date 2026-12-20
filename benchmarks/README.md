@@ -21,6 +21,19 @@ The second JSONL batch skipped the completed first claim. No Claude trial. Both 
 - Pyright via `pi-lsp` resolved a real reference across two Python files. Builtin codemode executed a script. Pinned Modern Web Guidance returned local search and retrieval results. Permission System rejected a denied read, allowed a permitted command and declined an ask without a UI. These are functional controls, not proof of containment.
 - Intercom 0.19.0's broker/client delivered messages both ways, excluded another job from the roster and delivery by ID, rejected an ambiguous name, and queued a message for a disconnected target. Require live receipts; `delivered` alone includes queued mail. Scope is routing, not OS security. No live Herdr or owner session involved.
 
+### Context screening
+
+**RUN** `test_search_payload` compared four ways to find a known term in 500 markdown records. Every path returned the same marker. Cumulative JSON request bytes, including tool declarations and replayed history, using a scripted endpoint (not inference or billing):
+
+| Scout path | Bytes in one run |
+| --- | ---: |
+| Direct read | 63,576 |
+| Native grep | 11,259 |
+| Codemode calling grep | 14,920 |
+| Context Mode index then search | 26,314 |
+
+Use native grep for a known literal. This test does not measure context retrieval across compactions or repeated broad queries. Context Mode is restricted to the isolated lab: its serving hooks remain installed even when only two tools are exposed, and each job needs fresh storage. Billion Context loaded against a fixture with ACP subagents and updates disabled. No real account or compression performance tested. The normal launcher does not load either plugin.
+
 ## Scope
 
 `smoke.json` pins six task paths from [OpenThoughts-TBLite](https://github.com/open-thoughts/OpenThoughts-TBLite/tree/f075e463472c7790b85793b392dff1fff20cc0e3) as a Harbor input. `jsonl-aggregator` and `monorepo-changelog-cli` are wired to a local adapter; select one with `--task NAME`. This is a **modified protocol**, not a Harbor leaderboard result. Nix replaces mutable environment setup; upstream generator, instruction, oracle and pytest verifier are separate fixed-output downloads. A single-turn model sees the instruction (plus a sample record for JSONL), returns Bash, and cannot directly use tools. Generated Bash runs without network in bubblewrap with read-only data, a minimal closure and tmpfs. A separate sandbox receives only a bounded output file. For the changelog task pytest runs the submitted Python inside that verifier sandbox; it is not a tamper-proof judge. Neither grader is provided to the model. This controls file access but does not implement a full VM or aggregate cgroup limits. Use only reviewed public tasks. No raw model response goes into Git.
