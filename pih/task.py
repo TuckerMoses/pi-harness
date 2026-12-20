@@ -6,7 +6,9 @@ from tempfile import TemporaryDirectory
 
 from profiles import RUNTIME
 
-TASK = RUNTIME['task']
+TASKS = RUNTIME['tasks']
+OUTPUTS = {'jsonl-aggregator': 'aggregates.json', 'monorepo-changelog-cli': 'changelog_gen.py'}
+DEFAULT = 'jsonl-aggregator'
 
 
 def isolate(paths):
@@ -26,14 +28,15 @@ def limits():
         resource.setrlimit(key, (size, size))
 
 
-def compute(program):
+def compute(program, name=DEFAULT):
     # No writable host mounts. Only return the bounded result file; nothing
     # created by the program (plugins, symlinks, etc.) reaches the grader.
     args = isolate(RUNTIME['paths']) + ['--size', '33554432', '--tmpfs', '/app', '--chdir', '/app']
-    for path in sorted(Path(TASK['inputs']).glob('records_*.jsonl')):
-        args += ['--ro-bind', str(path), '/app/' + path.name]
+    if 'inputs' in TASKS[name]:
+        for path in sorted(Path(TASKS[name]['inputs']).glob('records_*.jsonl')):
+            args += ['--ro-bind', str(path), '/app/' + path.name]
     args += ['--', '/bin/bash', '-c',
-             'bash -s >/dev/null || exit 10; test -f aggregates.json || exit 11; head -c 65537 aggregates.json']
+             'bash -s >/dev/null || exit 10; test -f "$1" || exit 11; head -c 65537 "$1"', 'grader', OUTPUTS[name]]
     proc = subprocess.run(args, input=program, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           env={}, timeout=45, preexec_fn=limits)
     if proc.returncode not in (0, 10, 11):
@@ -43,14 +46,15 @@ def compute(program):
     return proc.stdout
 
 
-def grade(output):
+def grade(output, name=DEFAULT):
     with TemporaryDirectory() as tmp:
         args = isolate(RUNTIME['verifierPaths']) + ['--dir', '/app', '--chdir', '/app',
-                '--ro-bind', TASK['verifier'], '/tests/test_outputs.py']
+                '--setenv', 'PATH', RUNTIME['tools'] + ':' + RUNTIME['git'],
+                '--ro-bind', TASKS[name]['verifier'], '/tests/test_outputs.py']
         if output:
-            result = Path(tmp, 'aggregates.json')
+            result = Path(tmp, OUTPUTS[name])
             result.write_bytes(output)
-            args += ['--ro-bind', str(result), '/app/aggregates.json']
+            args += ['--ro-bind', str(result), '/app/' + result.name]
         args += ['--', RUNTIME['verifierPython'], '-I', '-B', '-m', 'pytest', '-p', 'no:cacheprovider',
                  '-q', '/tests/test_outputs.py']
         proc = subprocess.run(args, capture_output=True, env={}, timeout=20, preexec_fn=limits)
@@ -59,17 +63,20 @@ def grade(output):
         return proc.returncode == 0
 
 
-def controls():
-    if grade(compute(b':')) or grade(compute(b'echo {} >aggregates.json')):
-        raise RuntimeError('negative control passed: quarantine task')
-    if not grade(compute(Path(TASK['oracle']).read_bytes())):
-        raise RuntimeError('reference failed: quarantine task')
-    return 'jsonl-aggregator: no-op and malformed rejected, upstream oracle passed'
+def controls(name):
+    if grade(compute(b':', name), name) or grade(b'{}', name):
+        raise RuntimeError(f'{name}: negative control passed: quarantine task')
+    if not grade(compute(Path(TASKS[name]['oracle']).read_bytes(), name), name):
+        raise RuntimeError(f'{name}: reference failed: quarantine task')
+    return f'{name}: no-op and malformed rejected, upstream oracle passed'
 
 
-def prompt():
-    with (Path(TASK['inputs']) / 'records_1.jsonl').open() as file:
-        sample = file.readline().strip()
-    return (Path(TASK['instruction']).read_text() + '\nFirst input record: ' + sample +
+def prompt(name):
+    spec = TASKS[name]
+    hint = ''
+    if 'inputs' in spec:
+        with (Path(spec['inputs']) / 'records_1.jsonl').open() as file:
+            hint = '\nFirst input record: ' + file.readline().strip()
+    return (Path(spec['instruction']).read_text() + hint +
             '\nThis is a one-shot code task. Return only a Bash script to run in /app, no prose. '
             'Python 3.13 standard library is available via python3. The grader executes the script.')

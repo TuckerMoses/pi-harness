@@ -79,6 +79,10 @@ class Probe(BaseHTTPRequestHandler):
                 call = launch(tools, 'probe', 'Inspect fixture.txt')
         else:
             server.errors.append('no delegation tool')
+        self.respond(req, call, text)
+
+    def respond(self, req, call, text):
+        server = self.server
         delta = {'role': 'assistant'}
         if call:
             name, args = call

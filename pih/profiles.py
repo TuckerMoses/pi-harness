@@ -71,8 +71,8 @@ def command(profile):
         cmd += ['--no-tools']
     for package in profile['packages']:
         kind = PROFILES['packages'][package]['kind']
-        if kind == 'prompt':
-            cmd += ['--append-system-prompt', RUNTIME['extensions'][package]]
+        if kind in ('prompt', 'skill'):
+            cmd += ['--skill' if kind == 'skill' else '--append-system-prompt', RUNTIME['extensions'][package]]
         else:
             cmd += ['-e', 'builtin:' + package if kind == 'builtin' else RUNTIME['extensions'][package]]
     if provider == 'claude-bridge':
@@ -84,7 +84,8 @@ def subscription(profile, cwd, env):
     provider, model = profile['model'].split('/', 1)
     if provider != 'openai':
         raise ValueError('paused: no verified subscription + usage gate for ' + provider)
-    if (Path(env['HOME']) / '.pi/agent/models.json').exists():
+    agent = Path(env.get('PI_CODING_AGENT_DIR', Path(env['HOME']) / '.pi/agent'))
+    if (agent / 'models.json').exists():
         raise ValueError('custom model overrides require review')
     def query(args):
         return subprocess.run([RUNTIME['pi'], *args], cwd=cwd, env=env, capture_output=True,
@@ -93,5 +94,29 @@ def subscription(profile, cwd, env):
     if status.get('status') != 'ready' or status.get('authType') != 'oauth':
         raise ValueError('requires a ready OpenAI subscription login; no API fallback')
     models = query([*BASE, '--list-models'])
-    if not any(row.split()[:2] == [provider, model] for row in models.splitlines()):
+    required = {model}
+    if 'nicobailon' in profile['packages']:
+        required.update(resolve(role)['model'].split('/', 1)[1] for role in profile['children'])
+    available = {row.split()[1] for row in models.splitlines()
+                 if len(row.split()) >= 2 and row.split()[0] == provider}
+    if not required <= available:
         raise ValueError('model absent from catalog, refusing fuzzy match')
+
+
+def team_profile():
+    lead = resolve('lead', packages=['permissions', 'nicobailon'])
+    lead['prompt'] += (' Planning pilot only. Ask before delegating. Use only named read-only workers in '
+                       'this directory, with fresh context, no model, directory or tool overrides. '
+                       'No external services. Return proposals, never claim changes were applied.')
+    return lead
+
+
+def team_environment(env):
+    root = Path(env['HOME']) / '.local/share/pi-harness/team'
+    if not (root / 'AGENTS.md').is_file():
+        raise ValueError('missing managed team profile; enable the opt-in Home Manager module first')
+    template = Path(RUNTIME['team'])
+    for path in template.iterdir():
+        if (root / path.name).resolve() != path.resolve():
+            raise ValueError('team profile not linked to this build: ' + path.name)
+    return {**env, 'PI_CODING_AGENT_DIR': str(root), 'PI_OFFLINE': '1'}

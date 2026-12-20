@@ -14,15 +14,15 @@ from profiles import RUNTIME, PROFILES, command, subscription
 import task
 
 
-def plan(profiles, repeats):
+def plan(profiles, repeats, name=task.DEFAULT):
     if not 1 <= repeats <= 20:
         raise ValueError('repeats must be in [1,20]')
     if len({json.dumps(p, sort_keys=True) for p in profiles}) != len(profiles):
         raise ValueError('duplicate configurations')
     for i in range(repeats):
         for profile in profiles[::1 if i % 2 == 0 else -1]:
-            spec = dict(profile=profile, repetition=i, task='jsonl-aggregator', protocol='one-shot-bash',
-                        revision=task.TASK['revision'], runtime=os.environ['PIH_RUNTIME'],
+            spec = dict(profile=profile, repetition=i, task=name, protocol='one-shot-bash',
+                        revision=task.TASKS[name]['revision'], runtime=os.environ['PIH_RUNTIME'],
                         implementation=str(Path(__file__).parent))
             data = json.dumps(spec, sort_keys=True)
             yield hashlib.sha256(data.encode()).hexdigest()[:20], spec
@@ -53,7 +53,7 @@ def extract(stdout, model):
     return program.encode(), usage
 
 
-def infer(profile):
+def infer(profile, name):
     if any(PROFILES['packages'][k]['kind'] != 'prompt' for k in profile['packages']):
         raise ValueError('this trial accepts prompt interventions only; no host-side extension tools')
     # Drop provider overrides, auth environment variables and all parent agent IDs.
@@ -61,7 +61,7 @@ def infer(profile):
     with TemporaryDirectory() as tmp:
         subscription(profile, tmp, env)
         cmd = command({**profile, 'tools': []})
-        cmd += ['--no-context-files', '--no-session', '--mode', 'json', '--', task.prompt()]
+        cmd += ['--no-context-files', '--no-session', '--mode', 'json', '--', task.prompt(name)]
         started = time.monotonic()
         proc = subprocess.run(cmd, cwd=tmp, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=150)
@@ -81,6 +81,21 @@ def ledger():
     return db
 
 
+def report(db):
+    # Never export submitted programs, host paths, provider headers or transcripts.
+    rows = []
+    for key, raw, status, started, metrics in db.execute(
+            'SELECT id,spec,status,started,metrics FROM trials ORDER BY started,id'):
+        spec = json.loads(raw)
+        profile = spec['profile']
+        rows.append(dict(id=key, started=started, status=status, task=spec['task'],
+                         revision=spec['revision'], protocol=spec['protocol'],
+                         role=profile['role'], model=profile['model'], effort=profile['effort'],
+                         packages=profile['packages'], repetition=spec['repetition'],
+                         metrics=json.loads(metrics) if metrics else None))
+    return rows
+
+
 def run(db, trials, budget):
     # Claim BEFORE inference. An interrupted request is deliberately not retried:
     # after a crash we cannot know whether the provider already charged for it.
@@ -90,7 +105,7 @@ def run(db, trials, budget):
             print(trial_id, 'paused: unverified provider usage/billing')
             continue
         if profile['role'] != 'engineer':
-            raise ValueError('JSONL one-shot fixture is for the engineer role')
+            raise ValueError('one-shot fixture is for the engineer role')
         row = db.execute('SELECT status,metrics,program FROM trials WHERE id=?', (trial_id,)).fetchone()
         if row and row[0] != 'submitted':
             print(trial_id, row[0], row[1] or '')
@@ -106,7 +121,7 @@ def run(db, trials, budget):
                            (trial_id, json.dumps(spec), 'running', int(time.time())))
             budget -= 1
             try:
-                program, metrics = infer(profile)
+                program, metrics = infer(profile, spec['task'])
             except BaseException:
                 with db:
                     db.execute("UPDATE trials SET status='interrupted' WHERE id=?", (trial_id,))
@@ -116,7 +131,7 @@ def run(db, trials, budget):
                            (json.dumps(metrics), program, trial_id))
         else:
             metrics, program = json.loads(row[1]), row[2]
-        status = 'pass' if task.grade(task.compute(program)) else 'fail'
+        status = 'pass' if task.grade(task.compute(program, spec['task']), spec['task']) else 'fail'
         with db:
             db.execute('UPDATE trials SET status=? WHERE id=?', (status, trial_id))
         print(trial_id, profile['model'], profile['packages'], status, json.dumps(metrics), flush=True)
@@ -125,6 +140,8 @@ def run(db, trials, budget):
 def run_trials(trials, budget):
     if not 1 <= budget <= 4:
         raise ValueError('choose an explicit batch of 1 to 4 requests')
-    print(task.controls(), flush=True)
+    trials = list(trials)
+    for name in sorted({spec['task'] for _, spec in trials}):
+        print(task.controls(name), flush=True)
     with closing(ledger()) as db:
         run(db, trials, budget)

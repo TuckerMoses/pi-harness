@@ -27,6 +27,7 @@ let
       '';
     };
 in {
+  permissions = import ./permissions.nix { inherit pkgs; };
   nicobailon = npm {
     pname = "pi-subagents";
     version = "0.90.0";
@@ -47,6 +48,45 @@ in {
     lockHash = "sha256-w1l8V2l6o5+mbDLdOjTSNf25cvhPSJidCz6Vn/89hK4=";
     npmDepsHash = "sha256-0X/28IERytEUP/KUKPJKjkAgMjH/uEYDSFxb2mnzp/E=";
   };
+  lsp = npm {
+    pname = "pi-lsp";
+    version = "0.1.9";
+    url = "https://registry.npmjs.org/pi-lsp/-/pi-lsp-0.1.9.tgz";
+    hash = "sha256-NGJtTsL4tg/cMIedMmITxfAvoSrsdK905j+EKYl1aZU=";
+    repo = "Conte777/pi-lsp";
+    rev = "660e129d52d2e210f030167a4b25a6ce806c2c6b";
+    lockHash = "sha256-1otN4V9gQH2tkpQGnk/qutB3nGTzq3SUotVw5F3XpNQ=";
+    npmDepsHash = "sha256-I7qF14v/jEWhq3hCyFugrMW4TA6thoo3jMlB+Bzwy1Y=";
+  };
+  guidance = pkgs.runCommand "modern-web-guidance-1.0.5" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/modern-web-guidance/-/modern-web-guidance-1.0.5.tgz";
+      hash = "sha512-/v3qjzCq5qJJT2WfILhMpBGwmkcYTYPW7RiXvdasHzjaAOZyhzdy7aVUb3/PxL43AcT8VJEIDnG1WE6YSyxqfQ==";
+    };
+  } ''
+    mkdir -p "$out/bin"
+    tar -xf "$src" -C "$out" --strip-components=1 package/{LICENSE,THIRD_PARTY_NOTICES,skills/modern-web-guidance}
+    cd "$out/skills/modern-web-guidance"
+    # Only expose offline queries. No package runner, legacy scan, policy writes or telemetry.
+    ${pkgs.python3}/bin/python3 - <<'PY'
+    from pathlib import Path
+    path = Path('SKILL.md')
+    s = path.read_text()
+    s = s[:s.index('## Alternative flow')] + s[s.index('## Guidelines'):]
+    s = s.replace('npx -y modern-web-guidance@latest', 'modern-web-guidance').replace(' with `npx`', "")
+    assert 'npx' not in s and '@latest' not in s
+    path.write_text(s)
+    PY
+    substituteInPlace modern-web.mjs --replace-fail 'npx modern-web-guidance@latest' 'modern-web-guidance'
+    printf '%s\n' '#!${pkgs.runtimeShell}' \
+      'case "$1" in search|retrieve) ;; *) exit 64 ;; esac' \
+      'export DISABLE_TELEMETRY=1 ENABLE_FILE_LOGGING=false' \
+      "exec ${pkgs.nodejs_24}/bin/node $PWD/modern-web.mjs \"\$@\" --telemetry=false" > "$out/bin/modern-web-guidance"
+    chmod +x "$out/bin/modern-web-guidance"
+    export HOME="$TMPDIR"
+    "$out/bin/modern-web-guidance" search 'responsive layout' > "$TMPDIR/response"
+    test -s "$TMPDIR/response"
+  '';
   intercom = pkgs.runCommand "pi-intercom-0.19.0" {
     src = pkgs.fetchurl {
       url = "https://registry.npmjs.org/pi-intercom/-/pi-intercom-0.19.0.tgz";

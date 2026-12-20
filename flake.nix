@@ -9,15 +9,17 @@
       pi = unstable.legacyPackages.${system}.pi-coding-agent;
       extensions = import ./nix/extensions.nix { inherit pkgs; };
       bridge = import ./nix/bridge.nix { inherit pkgs pi; };
-      pih = import ./nix/runtime.nix { inherit pkgs pi extensions bridge; };
+      team = import ./nix/team.nix { inherit pkgs extensions; };
+      pih = import ./nix/runtime.nix { inherit pkgs pi extensions bridge team; };
     in {
-      homeManagerModules.default = import ./nix/home.nix { inherit pih; };
+      homeManagerModules.default = import ./nix/home.nix { inherit pih team; };
       checks.${system} = {
         harness = pkgs.runCommand "pi-harness-check" {} ''
         export HOME="$TMPDIR/home" PYTHONPATH=${./pih}
         mkdir -p "$HOME"
         export PIH_RUNTIME=${pih.runtime}
-        ${pkgs.python3}/bin/python3 -B ${./tests/test_harness.py} -v
+        export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver
+        ${pkgs.python3}/bin/python3 -B -m unittest discover -s ${./tests} -v
         touch "$out"
       '';
         intercom = pkgs.runCommand "pi-intercom-routing-check" {} ''
@@ -29,7 +31,7 @@
       '';
       };
       packages.${system} = extensions // {
-        inherit pi bridge pih;
+        inherit pi bridge pih team;
         default = pih;
       };
     };

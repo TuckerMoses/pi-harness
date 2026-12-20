@@ -1,4 +1,5 @@
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -10,13 +11,13 @@ sys.path.insert(0, str(Path(__file__).parent))
 import bench
 import delegation
 import task
-from profiles import PROFILES, command, resolve, route, subscription
+from profiles import PROFILES, RUNTIME, command, resolve, route, subscription, team_profile, team_environment
 
 
 def cli():
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog='pih', description='Role launcher and benchmark planner. Preview by default.')
-    parser.add_argument('entry', nargs='?', default='auto', help='auto, ROLE, check, compare ROLE or roles')
+    parser.add_argument('entry', nargs='?', default='auto', help='auto, ROLE, check, compare ROLE, report or roles')
     parser.add_argument('request', nargs='*')
     parser.add_argument('--model', help='alias or provider/model')
     parser.add_argument('--effort', choices=['low', 'medium', 'high', 'xhigh'])
@@ -24,20 +25,27 @@ def cli():
     compare = parser.add_mutually_exclusive_group()
     compare.add_argument('--against', help='second model')
     compare.add_argument('--add-package', help='second profile has one additional package')
+    parser.add_argument('--task', choices=sorted(task.TASKS), default=task.DEFAULT)
     parser.add_argument('--repeats', default=1, type=int)
     parser.add_argument('--execute', type=int, metavar='REQUESTS', help='explicit live one-shot batch, 1–4')
+    parser.add_argument('--team', action='store_true', help='opt-in read-only planning team (lead only)')
     parser.add_argument('--trusted', action='store_true', help='launch interactive Pi with host permissions')
     parser.add_argument('--continue', action='store_true', dest='resume', help='resume last explicit role here')
     args = parser.parse_args()
     if args.execute is not None and args.entry != 'compare':
         parser.error('--execute is for compare only')
+    if args.entry == 'report':
+        with closing(bench.ledger()) as db:
+            print(json.dumps(bench.report(db), indent=2))
+        return
     if args.entry == 'roles':
         for name in PROFILES['roles']:
             p = resolve(name)
             print(f"{name:15} {p['model']:35} {p['effort']}")
         return
     if args.entry == 'check':
-        print(task.controls(), flush=True)
+        for name in sorted(task.TASKS):
+            print(task.controls(name), flush=True)
         for key in ['nicobailon', 'tintinweb']:
             for nested in (False, True):
                 print(delegation.run(key, nested), flush=True)
@@ -56,7 +64,7 @@ def cli():
         if any(p['role'] != 'engineer' or any(PROFILES['packages'][k]['kind'] != 'prompt'
                for k in p['packages']) for p in profiles):
             parser.error('live adapter currently supports only Engineer, without tools, with optional prompt packages')
-        bench.run_trials(bench.plan(profiles, args.repeats), args.execute)
+        bench.run_trials(bench.plan(profiles, args.repeats, args.task), args.execute)
         return
     if args.against or args.add_package:
         parser.error('use compare ROLE to plan a pair')
@@ -71,19 +79,33 @@ def cli():
             request = input('What would you like to do? ').strip()
         role = route(request)
     profile = resolve(role, args.model, args.package, args.effort)
+    if args.team:
+        if profile['role'] != 'orchestrator' or args.model or args.package or args.effort:
+            parser.error('--team requires lead with no overrides')
+        profile = team_profile()
     if not args.trusted:
         print(json.dumps(profile, indent=2))
         return
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error('interactive terminal required')
     if profile['role'] == 'user' or any(PROFILES['packages'][k]['kind'] == 'delegation' for k in args.package):
-        parser.error('isolated browser and live delegation are not qualified yet')
+        parser.error('User unavailable; delegation is restricted to the managed --team lead profile')
     if request.startswith('@'):
         parser.error('attachment expansion not supported by launcher')
     env = {k: v for k, v in os.environ.items() if not k.startswith(('OPENAI_', 'ANTHROPIC_', 'PI_CODING_AGENT_'))}
+    if args.team:
+        # Third-party discovery isn't identical to core Pi project trust. Don't
+        # blend local agent definitions or overrides with the generated set.
+        for directory in (Path.cwd(), *Path.cwd().parents):
+            if any((directory / path).exists() for path in ('.pi/agents', '.pi/settings.json', '.agents/agents')):
+                parser.error('team requires a clean checkout without local agent definitions or Pi settings')
+        env = team_environment(env)
+    if 'guidance' in profile['packages']:
+        env['PATH'] = RUNTIME['guidanceBin'] + os.pathsep + env['PATH']
     subscription(profile, Path.cwd(), env)
     key = hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
-    sessions = Path.home() / '.local/state/pi-harness/sessions' / profile['role'] / key
+    session_role = 'team' if args.team else profile['role']
+    sessions = Path.home() / '.local/state/pi-harness/sessions' / session_role / key
     sessions.mkdir(parents=True, exist_ok=True)
     cmd = command(profile) + ['--session-dir', str(sessions)]
     if args.resume:

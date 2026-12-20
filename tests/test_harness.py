@@ -1,6 +1,5 @@
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -70,6 +69,10 @@ class TestBench(unittest.TestCase):
             bench.run(self.db, self.queue, 1)
             bench.run(self.db, self.queue, 1)
             self.assertEqual(infer.call_count, 2)
+            rows = bench.report(self.db)
+            self.assertEqual(len(rows), 2)
+            self.assertNotIn('program', rows[0])
+            self.assertNotIn('prompt', rows[0])
             self.assertEqual(self.db.execute('select count(*) from trials where status="fail"').fetchone()[0], 2)
 
     def test_verifier_retry_does_not_repeat_inference(self):
@@ -85,7 +88,7 @@ class TestBench(unittest.TestCase):
             for _ in range(2):
                 with self.assertRaises(RuntimeError):
                     bench.run(self.db, trials, 1)
-            infer.assert_called_once_with(resolve('code'))
+            infer.assert_called_once_with(resolve('code'), 'jsonl-aggregator')
 
     def test_event_stream(self):
         profile = resolve('code')

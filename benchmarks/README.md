@@ -2,24 +2,28 @@
 
 ## 2026-12-20: calibration, not a ranking
 
-**RUN** Two actual `openai/gpt-6.2-sol` medium one-shot trials via Pi OAuth, JSONL aggregation, same input and verifier. No other inferencing agent was involved in grading. The intervention is the 5.4.0 Ponytail **skill text**, not its extension hooks.
+**RUN** Four actual `openai/gpt-6.2-sol` medium one-shot trials via Pi OAuth, two paired tasks with the same input and verifier within each pair. No other inferencing agent was involved in grading. The intervention is the 5.4.0 Ponytail **skill text**, not its extension hooks.
 
 | Trial | Variant | Result | Uncached input | Cache read/write | Output | Pi seconds | Script bytes |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| aaecbe309055ee0b8d17 | stock role prompt | pass | 801 | 0/0 | 406 | 9.57 | 1169 |
-| efda6cc7d8a3e5f351dc | + Ponytail | pass | 1601 | 0/0 | 430 | 10.03 | 1109 |
+| aaecbe309055ee0b8d17 | JSONL baseline | pass | 801 | 0/0 | 406 | 9.57 | 1169 |
+| efda6cc7d8a3e5f351dc | JSONL + Ponytail | pass | 1601 | 0/0 | 430 | 10.03 | 1109 |
+| 6cbf7be3b8ee3dee98ad | Changelog baseline | pass | 1292 | 0/0 | 1858 | 38.42 | 4847 |
+| 95a3cf3f9a6a8f27088b | Changelog + Ponytail | pass | 2094 | 0/0 | 2355 | 48.72 | 4806 |
 
-The second batch skipped the completed first claim. No Claude trial. This single fixed-order pair measures plumbing and prompt overhead; it does **not** show a quality difference or predict engineering performance. Total reported tokens 3,238, not an invoice or subscription percentage.
+The second JSONL batch skipped the completed first claim. No Claude trial. Both fixed-order pairs passed. Total reported tokens: 4,357 baseline, 6,480 with the prompt (10,837 overall; not an invoice or subscription percentage). These are two easy-to-grade tasks without tools. No general quality inference; leave Ponytail opt-in.
 
 **RUN** Nix tests with the real Pi process and scripted local responses, without model calls:
 
 - Nicobailon 0.90.0 and Tintin 0.27.0 both ran a distinct read-only child, read the fixture, and returned the marker to the parent. Nicobailon added `contact_supervisor` by default; its `intercomBridge.mode = off` was necessary for the exact tool set.
 - Both ran a nested frontend → User simulation, denied the unrelated worker, and returned the observer marker. The endpoint checked the observer's tools and absence of parent, project and implementation canaries. No browser or usability inference involved. For no tools, use empty `tools:` in Nicobailon, `tools: none` in Tintin.
+- An RPC host sent `/subagents-steer <run-id> OWNER_UPDATE` to a running Nicobailon background child. The worker model request contained the marker without a parent-model relay. This is a reason to pilot Nicobailon, not a failed Tintin test. Tintin's direct mentions are TUI-only; no Herdr or TUI test here.
+- Pyright via `pi-lsp` resolved a real reference across two Python files. Builtin codemode executed a script. Pinned Modern Web Guidance returned local search and retrieval results. Permission System rejected a denied read, allowed a permitted command and declined an ask without a UI. These are functional controls, not proof of containment.
 - Intercom 0.19.0's broker/client delivered messages both ways, excluded another job from the roster and delivery by ID, rejected an ambiguous name, and queued a message for a disconnected target. Require live receipts; `delivered` alone includes queued mail. Scope is routing, not OS security. No live Herdr or owner session involved.
 
 ## Scope
 
-`smoke.json` pins six task paths from [OpenThoughts-TBLite](https://github.com/open-thoughts/OpenThoughts-TBLite/tree/f075e463472c7790b85793b392dff1fff20cc0e3) as a Harbor input. Only `jsonl-aggregator` is wired to a local adapter. This is a **modified protocol**, not a Harbor leaderboard result. Nix replaces mutable environment setup; upstream generator, instruction, oracle and pytest verifier are separate fixed-output downloads. A single-turn model sees the instruction plus a sample record, returns Bash, and cannot directly use tools. Generated Bash runs without network in bubblewrap with read-only data, a minimal closure and tmpfs. A separate verifier receives only a bounded output file. This controls file access but does not implement a full VM or aggregate cgroup limits. Use only reviewed public tasks. No raw model response goes into Git.
+`smoke.json` pins six task paths from [OpenThoughts-TBLite](https://github.com/open-thoughts/OpenThoughts-TBLite/tree/f075e463472c7790b85793b392dff1fff20cc0e3) as a Harbor input. `jsonl-aggregator` and `monorepo-changelog-cli` are wired to a local adapter; select one with `--task NAME`. This is a **modified protocol**, not a Harbor leaderboard result. Nix replaces mutable environment setup; upstream generator, instruction, oracle and pytest verifier are separate fixed-output downloads. A single-turn model sees the instruction (plus a sample record for JSONL), returns Bash, and cannot directly use tools. Generated Bash runs without network in bubblewrap with read-only data, a minimal closure and tmpfs. A separate sandbox receives only a bounded output file. For the changelog task pytest runs the submitted Python inside that verifier sandbox; it is not a tamper-proof judge. Neither grader is provided to the model. This controls file access but does not implement a full VM or aggregate cgroup limits. Use only reviewed public tasks. No raw model response goes into Git.
 
 `pih check` rejects no-op and malformed controls and requires reference success. This is deliberately separate from `nix flake check`: nested user namespaces may not be available in a Nix builder. Local state is `~/.local/state/pi-harness/trials.sqlite` or under `XDG_STATE_HOME`. An unresolved claim stops that experiment, not a license to retry an unknown charge. A submitted program can be regraded without new inference. Repetitions alternate pair order. Report failures in the denominator; never infer general quality from a smoke pass.
 
