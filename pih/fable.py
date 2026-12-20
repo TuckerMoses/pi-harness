@@ -162,7 +162,7 @@ def finish(db, key, name, answer, metrics):
     print(key, name, status, json.dumps(metrics), flush=True)
 
 
-def calibration(db, profile, name, engine):
+def calibration(db, profile, name, engine, requalify=None):
     if (name not in TASKS or engine not in ('stock', 'bridge') or profile['model'] != 'claude-bridge/' + MODEL
             or profile['packages'] or profile['effort'] != 'high' or profile['role'] != task.role(name)):
         raise ValueError('requires a supported Fable 5.2 high trial, no extensions')
@@ -173,6 +173,16 @@ def calibration(db, profile, name, engine):
                 profile=dict(profile, tools=[], children=[]))
     if stock_cli:
         spec['profile'].update(model='claude-code/' + MODEL, prompt='')
+    if requalify:
+        # One distinct, explicitly requested measurement after the legacy fixed
+        # deadline. Never retry an unresolved, completed or progress-aware run.
+        row = db.execute('SELECT spec,metrics FROM trials WHERE id=? AND status=\'reviewed\'', (requalify,)).fetchone()
+        previous, metrics = (json.loads(v or '{}') for v in row) if row else ({}, {})
+        if (stock_cli or name != task.TESTER or metrics.get('failure') != 'TimeoutExpired'
+                or 'deadlines_seconds' in previous or any(previous.get(k) != spec[k]
+                    for k in ('task', 'revision', 'profile', 'protocol'))):
+            raise ValueError('expected a reviewed fixed-deadline bridge Tester timeout with matching task and profile')
+        spec.update(protocol=spec['protocol'] + '-progress-v1', requalifies=requalify)
     for previous_id, raw, status in db.execute('SELECT id,spec,status FROM trials'):
         previous = json.loads(raw)
         if previous.get('task') == name and previous.get('protocol') == spec['protocol']:

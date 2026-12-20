@@ -120,6 +120,29 @@ class Fable(unittest.TestCase):
         self.assertEqual(json.loads(raw)['deltas'], 2)
         self.assertNotIn('usage', json.loads(raw))
 
+    def test_explicit_legacy_timeout_requalification_once(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE trials(id TEXT PRIMARY KEY,spec TEXT,status TEXT,started INTEGER,metrics TEXT,program BLOB)')
+        profile = resolve('tester', 'fable', effort='high')
+        args = (db, profile, task.TESTER, 'bridge')
+        _, legacy = next(bench.plan([profile], 1, task.TESTER))
+        legacy.update(protocol='pi-bridge-changelog', profile=dict(profile, tools=[], children=[]))
+        db.execute("INSERT INTO trials VALUES ('old',?,'interrupted',0,?,NULL)",
+                   (json.dumps(legacy), json.dumps({'failure': 'TimeoutExpired'})))
+        with (patch('task.controls', return_value='fixture'), patch('fable.preflight', return_value=('fake', '2.1.353')),
+              patch('fable.bridge', return_value=(b'fixture', {})) as bridge, patch('task.grade', return_value=True)):
+            with self.assertRaisesRegex(ValueError, 'reviewed'):
+                fable.calibration(*args, requalify='old')
+            bench.acknowledge(db, 'old')
+            with self.assertRaisesRegex(ValueError, 'already attempted'):
+                fable.calibration(*args)
+            fable.calibration(*args, requalify='old')
+            with self.assertRaisesRegex(ValueError, 'already attempted'):
+                fable.calibration(*args, requalify='old')
+            bridge.assert_called_once()
+        self.assertEqual(db.execute('SELECT status FROM trials ORDER BY started').fetchall(), [('reviewed',), ('pass',)])
+
     def test_real_bridge_fake_cli(self):
         # No credentials or real Claude process: SDK initialization and one scripted streaming turn.
         with TemporaryDirectory() as tmp:

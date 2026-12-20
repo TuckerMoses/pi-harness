@@ -43,6 +43,7 @@ def cli():
     parser.add_argument('--site', type=Path, help='observe, verify or inspect-ui: owner-staged public static snapshot')
     parser.add_argument('--frames', type=Path, help='optional new private screenshot directory outside the site')
     parser.add_argument('--claude-route', choices=['stock', 'bridge'], help='one explicit Fable calibration')
+    parser.add_argument('--requalify-timeout', metavar='ID', help='explicit new bridge Tester protocol after a reviewed legacy timeout')
     parser.add_argument('--confirm-no-overage', action='store_true', help='confirm paid credits/overage are disabled and included use is authorized')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--team', action='store_true', help='opt-in read-only planning team (lead only)')
@@ -50,6 +51,9 @@ def cli():
     parser.add_argument('--trusted', action='store_true', help='launch interactive Pi with host permissions')
     parser.add_argument('--continue', action='store_true', dest='resume', help='resume newest matching role and launch profile here')
     args = parser.parse_args()
+    if args.requalify_timeout is not None and (not args.requalify_timeout or args.entry != 'compare'
+            or args.claude_route != 'bridge' or args.task != task.TESTER):
+        parser.error('requalification requires a prior claim ID and the bridge Tester calibration')
     changes = dict(model=args.against, effort=args.against_effort, add=args.add_package,
                    remove=args.remove_package, replace=args.replace_package)
     if args.entry in PROFILES['observers']:
@@ -154,13 +158,13 @@ def cli():
                 parser.error('Claude calibration requires one Manager document or changelog task, --model fable, high, no interventions')
             if args.execute is None:
                 print(json.dumps(dict(adapter=args.claude_route, model=fable.MODEL, task=args.task, tools=[],
-                                      planned_trials=1, deadlines_seconds=fable.DEADLINES,
+                                      planned_trials=1, deadlines_seconds=fable.DEADLINES, requalifies=args.requalify_timeout,
                                       requires='first-party Max/Ultra login and explicit no-overage confirmation')))
                 return
             if args.execute != 1 or not args.confirm_no_overage:
                 parser.error('requires --execute 1 and --confirm-no-overage; no automated billing cap')
             with bench.exclusive(), closing(bench.ledger()) as db:
-                fable.calibration(db, profiles[0], args.task, args.claude_route)
+                fable.calibration(db, profiles[0], args.task, args.claude_route, args.requalify_timeout)
             return
         adapter = 'SWE-Lancer proposal selection, no repository or tools' if args.task in task.MANAGER else 'one-shot, no tools'
         replay = None
