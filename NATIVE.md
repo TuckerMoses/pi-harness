@@ -12,6 +12,7 @@ programs.pi-harness = {
   native.enable = true;
   native.backend = "portable";      # or "herdr" on a compatible machine
   lowVerbosity = true;              # optional; reasoning effort is independent
+  btw.enable = true;                # optional; auto-load /btw in ordinary Pi
 };
 ```
 
@@ -46,6 +47,12 @@ pi --session /path/to/file.jsonl
 Native `pi --session` restores the policy from the installed extension, not from launch arguments. Incompatible or unmarked histories are refused **while the extension is present**. Use a fresh session for a policy upgrade. A transcript is not an executable policy: an unmanaged binary, `--no-extensions`, a removed/broken extension or another agent directory can still replay a transcript without these protections. Do not open managed sessions that way or assume that removing the extension makes old sessions safe. Pi can restore built-in tools from history. No extension can enforce its own presence before Pi starts. This is workflow policy, not a sandbox.
 
 Writer roles can edit without confirmation per file. Shell and model-requested delegation require approval. Workers receive a fresh contract and named scope; Engineer, Frontend and Tester can write, but no worker receives a shell. Read-only workers inspect. Review the actual diff and evidence. The explicit host command interface, other extensions and humans are outside the model tool gate. Start with a reversible slice in a disposable working tree. Keep a [repository checkpoint](MEMORY.md).
+
+## Side questions
+
+With `programs.pi-harness.btw.enable`, Home Manager links the pinned [btw-pi 0.4.0](https://github.com/EgorYolkin/btw-pi) at `.pi/agent/extensions/btw.ts`. Pi discovers it at startup, including ordinary `pi --session` restores. After activation, use `/reload` in an idle existing session or restart. It does not load with `--no-extensions`.
+
+`/btw What is SIGPIPE?` runs while the main task continues. `/btw cancel` cancels just that question. One at a time. Include your own context: the separate request receives neither the main conversation nor its tools. The card is saved in the session, not added to the main model's context. Each question uses subscription capacity. The Nix patch uses Pi's authenticated registry with minimal reasoning, no provider retries, a 1,200-token output limit, and separate session usage reporting. Only the registered OpenAI subscription models are enabled. Auto-loading alone makes no request.
 
 ## Choosing the delegation backend
 

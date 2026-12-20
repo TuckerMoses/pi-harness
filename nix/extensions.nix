@@ -27,6 +27,23 @@ let
       '';
     };
 in {
+  # Side completions bypass the main prompt hooks. Use Pi's authenticated registry,
+  # limit them to the supported subscription models, and account for them separately.
+  btw-pi = let
+    registry = builtins.fromJSON (builtins.readFile ../pih/profiles.json);
+    models = map (key: pkgs.lib.removePrefix "openai/" registry.models.${key}) [ "astra" "sol" "luna" ];
+  in pkgs.runCommand "btw-pi-0.4.0" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/btw-pi/-/btw-pi-0.4.0.tgz";
+      hash = "sha512-d2XbwaytGhBZpHOsfbALEb52dLsD925xoMRpU4KY3fOa0omwWlEzp5FCTd4nDjWx1j2Ag30Ekflwnxb/LDx5YA==";
+    };
+  } ''
+    mkdir "$out"
+    cd "$out"
+    tar xf "$src" --strip-components=1
+    patch -p1 --fuzz=0 < ${./btw.patch}
+    substituteInPlace extensions/btw.ts --replace-fail '@models@' '${builtins.toJSON models}'
+  '';
   live-compact = pkgs.runCommand "pi-live-compact-0.1.8" {
     src = pkgs.fetchurl {
       url = "https://registry.npmjs.org/pi-live-compact/-/pi-live-compact-0.1.8.tgz";

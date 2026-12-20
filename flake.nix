@@ -27,7 +27,7 @@
         export HOME="$TMPDIR/home" PYTHONPATH=${./pih}
         mkdir -p "$HOME"
         export PIH_RUNTIME=${pih.runtime} TEST_NATIVE=${native} TEST_LOW=${./extensions/low-verbosity.ts}
-        export TEST_TODO=${./extensions/todo-compact.ts}
+        export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.btw-pi}/extensions/btw.ts
         export JOURNEY_LIB=${./pih} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
         export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver
         export TEST_WEB=${extensions.web}/dist/index.js

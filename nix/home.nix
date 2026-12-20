@@ -43,6 +43,7 @@ in {
       default = "portable";
       description = "Select exactly one delegation host. Herdr is an experimental, operator-specific option.";
     };
+    btw.enable = lib.mkEnableOption "auto-load /btw for isolated side questions on supported OpenAI subscription models";
     lowVerbosity = lib.mkEnableOption "concise replies without reducing reasoning effort";
     team.enable = lib.mkEnableOption "an independent, read-only planning profile";
     project.enable = lib.mkEnableOption "a separate trusted working profile with supervised writer delegation";
@@ -81,6 +82,9 @@ in {
     }];
     home.file = (lib.optionalAttrs cfg.team.enable (managed "team" team))
       // (lib.optionalAttrs cfg.project.enable (managed "project" project))
+      // lib.optionalAttrs cfg.btw.enable {
+        ".pi/agent/extensions/btw.ts".source = "${extensions.btw-pi}/extensions/btw.ts";
+      }
       // lib.optionalAttrs cfg.lowVerbosity {
         ".pi/agent/extensions/low-verbosity.ts".source = ../extensions/low-verbosity.ts;
       }
