@@ -11,7 +11,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 
 from delegation import Probe
-from profiles import command, resolve
+from profiles import RUNTIME, command, resolve
 
 
 class Steering(Probe):
@@ -20,7 +20,7 @@ class Steering(Probe):
         server = self.server
         server.history.append(req['model'])
         call, text = None, 'done'
-        if req['model'] == 'worker':
+        if req['model'] in ('worker', 'gpt-6-luna'):
             server.started.set()
             if 'OWNER_UPDATE' in str(req['messages']):
                 server.consumed.set()
@@ -29,7 +29,8 @@ class Steering(Probe):
                 time.sleep(0.35)
                 call = 'read', {'path': 'fixture.txt'}
         elif len(server.history) == 1:
-            call = 'subagent', {'agent':'probe', 'task':'Inspect fixture.txt', 'async':True}
+            name = 'scout' if server.native else 'probe'
+            call = 'subagent', {'agent':name, 'task':'Inspect fixture.txt', 'async':True}
         elif not server.consumed.is_set() and 'OWNER_UPDATE' in str(req['messages']):
             server.relay.set()
         self.respond(req, call, text)
@@ -37,12 +38,23 @@ class Steering(Probe):
 
 class TestSteer(unittest.TestCase):
     def test_owner_to_worker(self):
+        self.exercise(False)
+
+    def test_native_owner_to_worker(self):
+        self.exercise(True)
+
+    def exercise(self, native):
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0), Steering) as server:
             server.history = []
+            server.native = native
             server.stop, server.started, server.consumed, server.relay = [threading.Event() for _ in range(4)]
-            agent = Path(tmp, '.pi/agent')
-            (agent/'agents').mkdir(parents=True)
-            (agent/'agents/probe.md').write_text('''---
+            if native:
+                from test_native import stage
+                stage(Path(tmp), server.server_port, approved=True)
+            else:
+                agent = Path(tmp, '.pi/agent')
+                (agent/'agents').mkdir(parents=True)
+                (agent/'agents/probe.md').write_text('''---
 name: probe
 description: read one fixture
 model: fixture/worker
@@ -52,15 +64,15 @@ skills: []
 ---
 Inspect fixture.txt, then wait for the owner's update.
 ''')
-            (agent/'models.json').write_text(json.dumps({'providers': {'fixture': {
-                'api':'openai-completions', 'apiKey':'offline-fixture',
-                'baseUrl':f'http://127.0.0.1:{server.server_port}/v1',
-                'models':[{'id':'parent'}, {'id':'worker'}]}}}))
+                (agent/'models.json').write_text(json.dumps({'providers': {'fixture': {
+                    'api':'openai-completions', 'apiKey':'offline-fixture',
+                    'baseUrl':f'http://127.0.0.1:{server.server_port}/v1',
+                    'models':[{'id':'parent'}, {'id':'worker'}]}}}))
             work = Path(tmp,'work')
             work.mkdir()
             (work/'fixture.txt').write_text('READ_OK')
-            env = dict(HOME=tmp, PATH=os.environ['PATH'], PI_OFFLINE='1', PI_CODING_AGENT_DIR=str(agent))
-            cmd = command(resolve('lead','fixture/parent',['nicobailon'],'off'))
+            env = dict(HOME=tmp, PATH=os.environ['PATH'], PI_OFFLINE='1')
+            cmd = [RUNTIME['pi']] if server.native else command(resolve('lead','fixture/parent',['nicobailon'],'off'))
             threading.Thread(target=server.serve_forever, daemon=True).start()
             proc = subprocess.Popen([*cmd,'--mode','rpc'], cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             events = queue.Queue()
@@ -73,7 +85,7 @@ Inspect fixture.txt, then wait for the owner's update.
                 proc.stdin.write(json.dumps(dict(type='prompt', id=key, message=message)).encode()+b'\n')
                 proc.stdin.flush()
             try:
-                send('launch', 'Start the probe')
+                send('launch', 'Coordinate the project' if server.native else 'Start the probe')
                 run = None
                 deadline = time.monotonic() + 20
                 while time.monotonic() < deadline:

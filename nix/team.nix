@@ -1,6 +1,6 @@
 # Generate a separate agent directory from the same role registry as the CLI.
 # No symlinks to stock provider logins. Only explicitly trusted interactive work.
-{ pkgs, extensions, project ? false, references ? {}, frontendDesign ? null }:
+{ pkgs, extensions, project ? false, references ? {}, frontendDesign ? null, panes ? false }:
 let
   inherit (pkgs) lib;
   profiles = builtins.fromJSON (builtins.readFile ../pih/profiles.json);
@@ -24,7 +24,12 @@ let
       model: ${profiles.models.${role.model}}
       thinking: ${role.effort}
       tools: ${lib.concatStringsSep ", " tools}
-      extensions: ${permission}
+      ${lib.optionalString panes ''
+        spawning: false
+        session-mode: standalone
+        interactive: true
+        system-prompt: append
+      ''}extensions: ${permission}
       inheritProjectContext: true
       inheritGlobalContext: true
       inheritSkills: false
@@ -111,6 +116,9 @@ let
       write = if project then "allow" else "ask";
       subagent = "ask";
       bg_wait = "allow";
+    } // lib.optionalAttrs panes {
+      subagent_done = "allow";
+      caller_ping = "allow";
     };
   };
 in pkgs.runCommand (if project then "pi-project-profile" else "pi-team-profile") {} ''

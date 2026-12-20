@@ -1,0 +1,210 @@
+"""Plain Pi auto-discovery and exact --session restore; no real authentication or inference."""
+import asyncio
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import threading
+import unittest
+
+from delegation import Probe
+from profiles import RUNTIME, resolve
+
+
+class Local(Probe):
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.requests.append(req)
+        call = None
+        if self.server.jobs and req['model'] == 'gpt-6.3-astra':
+            call = self.server.jobs.pop(0)
+        self.respond(req, call, 'RESULT-' + req['model'])
+
+
+def stage(home, port, approved=False):
+    agent = home / '.pi/agent'
+    ext = agent / 'extensions/pi-harness'
+    ext.mkdir(parents=True)
+    policy = home / 'fixture-policy'
+    shutil.copytree(RUNTIME['project'], policy)
+    for file in [policy, *policy.rglob('*')]:
+        file.chmod(0o700 if file.is_dir() else 0o600)
+    for name in ['agents', 'extensions/subagent', 'extensions/pi-permission-system']:
+        (agent / name).symlink_to(policy / name)
+    if approved:
+        path = policy / 'extensions/pi-permission-system/config.json'
+        data = json.loads(path.read_text())
+        data['permission']['subagent'] = 'allow'
+        path.write_text(json.dumps(data))
+    (agent / 'AGENTS.md').write_text('SHARED_CONTRACT')
+    shutil.copy(policy / 'settings.json', agent)
+    (agent / 'models.json').write_text(json.dumps({'providers': {'openai': {
+        'api': 'openai-completions', 'apiKey': 'offline', 'baseUrl': f'http://127.0.0.1:{port}/v1',
+        'models': [{'id': ident, 'reasoning': True, 'api': 'openai-completions'}
+                   for ident in ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna']],
+    }}}))
+    # Only the disposable copy allows loopback models.json and fixture key instead of OAuth.
+    source = (Path(os.environ['TEST_NATIVE']) / 'index.ts').read_text()
+    lookup = source.split("execFileSync('")[1].split("'")[0]
+    code = Path(lookup).read_text()
+    orig = Path(code.split()[-1])
+    runtime = home / 'runtime.json'
+    runtime.write_text(json.dumps(dict(RUNTIME, project=str(policy))))
+    script = home / 'lookup'
+    script.write_text(code.replace(next(line for line in code.splitlines() if line.startswith('export PIH_RUNTIME=')),
+                                   f'export PIH_RUNTIME={runtime}').replace(str(orig), str(home / 'lookup.py')))
+    script.chmod(0o700)
+    (home / 'lookup.py').write_text(f'import sys; sys.path.insert(0, {str(orig.parent)!r})\n' +
+                                    orig.read_text().replace("'models.json', ", ''))
+    (ext / 'index.ts').write_text(source.replace(lookup, str(script)).replace('!ctx.modelRegistry.isUsingOAuth(model)',
+                                                                              'false'))
+    (agent / 'extensions/low-verbosity.ts').symlink_to(os.environ['TEST_LOW'])
+    return agent
+
+
+class Native(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.work = self.home / 'project'
+        self.work.mkdir()
+        self.s = ThreadingHTTPServer(('127.0.0.1', 0), Local)
+        self.addCleanup(self.s.server_close)
+        self.s.requests, self.s.jobs = [], []
+        self.s.history = self.s.requests
+        threading.Thread(target=self.s.serve_forever, daemon=True).start()
+        self.addCleanup(self.s.shutdown)
+        self.agent = stage(self.home, self.s.server_port, approved=True)
+
+    def pi(self, *args, prompt='review the parser', deny=False):
+        before = len(self.s.requests)
+        proc = subprocess.run([RUNTIME['pi'], '--mode', 'json', *args, '--', prompt],
+                              env=dict(HOME=str(self.home), PATH=os.environ['PATH'], PI_OFFLINE='1'),
+                              cwd=self.work, capture_output=True, stdin=subprocess.DEVNULL, timeout=40)
+        self.assertEqual(proc.returncode, 0, (proc.stderr[:900], proc.stdout[-450:]))
+        self.assertEqual(len(self.s.requests) == before, deny, (proc.stderr[:900], proc.stdout[-450:]))
+        if deny:
+            self.assertIn(b'blocked', proc.stderr.lower())
+            return
+        return self.s.requests[before]
+
+    def session(self):
+        [path] = [p for p in (self.agent / 'sessions').rglob('*.jsonl') if 'pi-harness:role/v1' in p.read_text()]
+        return str(path)
+
+    def test_review_restore_and_mismatch(self):
+        first = self.pi()
+        session = self.session()
+        second = self.pi('--session', session, prompt='implement the fix')
+        for req in [first, second]:
+            self.assertEqual(req['model'], 'gpt-6.2-sol')
+            self.assertEqual({t['function']['name'] for t in req['tools']}, {'read', 'ls', 'grep', 'find'})
+            self.assertIn('SHARED_CONTRACT', str(req))
+            self.assertIn(resolve('reviewer')['prompt'], str(req))
+            self.assertIn('brief, direct replies', str(req))
+        self.assertIn('RESULT-gpt-6.2-sol', str(second))
+        self.pi('--session', session, '--role', 'engineer', deny=True)
+        (self.work / '.pi').mkdir()
+        (self.work / '.pi/settings.json').write_text('{}')
+        self.pi('--session', session, deny=True)
+
+    def test_fork_compact_and_switch(self):
+        settings = self.agent / 'settings.json'
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), compaction={'keepRecentTokens': 0})))
+        self.pi()
+        path = self.session()
+        self.pi('--session', path, prompt='Continue the review')
+        turns = [json.loads(line) for line in Path(path).read_text().splitlines()]
+        entry = [e['id'] for e in turns if e.get('message', {}).get('role') == 'user'][-1]
+
+        async def check():
+            proc = await asyncio.create_subprocess_exec(
+                RUNTIME['pi'], '--mode', 'rpc', '--session', path, cwd=self.work,
+                env=dict(HOME=str(self.home), PATH=os.environ['PATH'], PI_OFFLINE='1'),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+
+            async def request(kind, **options):
+                proc.stdin.write(json.dumps(dict(type=kind, **options)).encode() + b'\n')
+                await proc.stdin.drain()
+                while True:
+                    event = json.loads(await proc.stdout.readline())
+                    if event['type'] == 'response':
+                        self.assertTrue(event['success'], str(event)[:250])
+                        if kind != 'prompt':
+                            return
+                    if kind == 'prompt' and event['type'] == 'agent_settled':
+                        return
+
+            try:
+                await request('fork', entryId=entry)
+                await request('prompt', message='implement a button')
+                await request('compact')
+                await request('prompt', message='fix the file')
+                await request('new_session')
+                await request('prompt', message='trace this file')
+                await request('switch_session', sessionPath=path)
+                await request('prompt', message='implement a button')
+            finally:
+                proc.stdin.close()
+                if proc.returncode is None:
+                    proc.terminate()
+                await proc.wait()
+
+        asyncio.run(asyncio.wait_for(check(), 30))
+        requests = [r for r in self.s.requests if r.get('tools')]
+        self.assertEqual([r['model'] for r in requests], ['gpt-6.2-sol'] * 4 + ['gpt-6-luna', 'gpt-6.2-sol'])
+        for r in requests:
+            self.assertEqual({t['function']['name'] for t in r['tools']}, {'read', 'ls', 'find', 'grep'})
+            role = 'scout' if r['model'] == 'gpt-6-luna' else 'reviewer'
+            self.assertIn(resolve(role)['prompt'], str(r))
+
+    def test_changed_extension_and_missing_oauth(self):
+        self.pi('--role', 'review')
+        session = self.session()
+        source = self.agent / 'extensions/pi-harness/index.ts'
+        source.write_text(source.read_text() + '\n// new generation\n')
+        self.pi('--session', session, deny=True)
+        shutil.copy(Path(os.environ['TEST_NATIVE']) / 'index.ts', source)
+        (self.agent / 'models.json').unlink()
+        for name in ['agents', 'extensions/subagent', 'extensions/pi-permission-system']:
+            path = self.agent / name
+            path.unlink(missing_ok=True)
+            path.symlink_to(Path(RUNTIME['project']) / name)
+        self.pi('--role', 'review', deny=True)
+
+    def test_no_unattended_delegation(self):
+        config = self.agent / 'extensions/pi-permission-system/config.json'
+        config.write_bytes((Path(RUNTIME['project']) / 'extensions/pi-permission-system/config.json').read_bytes())
+        self.s.jobs = [('subagent', {'agent': 'engineer', 'task': 'Implement parity', 'async': False})]
+        self.pi(prompt='coordinate the project')
+        self.assertEqual([req['model'] for req in self.s.requests], ['gpt-6.3-astra'] * 2)
+        self.assertIn('permission', str(self.s.requests[-1]['messages'][-1]).lower())
+
+    def test_lead_and_worker(self):
+        job = {'agent': 'scout', 'task': 'Trace parity', 'async': False}
+        self.s.jobs = [('subagent', dict(job, model='no/override')), ('subagent', job),
+                       ('bash', {'command': 'echo no > forbidden'})]
+        first = self.pi(prompt='coordinate the project')
+        names = {t['function']['name'] for t in first['tools']}
+        self.assertIn('subagent', names)
+        self.assertFalse(names & {'subagents_enable', 'subagent_supervisor'})
+        children = [r for r in self.s.requests if r['model'] != first['model']]
+        self.assertEqual(len(children), 1, str(self.s.requests[-1]['messages'])[-1300:])
+        self.assertEqual(children[0]['model'], 'gpt-6-luna')
+        self.assertIn('SHARED_CONTRACT', str(children[0]))
+        self.assertEqual({t['function']['name'] for t in children[0]['tools']}, {'read', 'ls', 'grep', 'find'})
+        self.assertIn('RESULT-gpt-6-luna', str(self.s.requests[-1]))
+        self.assertFalse((self.work / 'forbidden').exists())
+        resumed = self.pi('--session', self.session(), prompt='continue')
+        self.assertIn('subagent', {t['function']['name'] for t in resumed['tools']})
+        self.assertIn('Keep one writer', str(resumed))
+
+    def test_explicit_and_absent_permissions(self):
+        first = self.pi('--role', 'engineer')
+        self.assertIn('write', {t['function']['name'] for t in first['tools']})
+        (self.agent / 'extensions/pi-permission-system').unlink()
+        self.pi('--session', self.session(), deny=True)

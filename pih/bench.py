@@ -196,6 +196,18 @@ def summary(db):
         totals['reported_tokens'] += count or 0
         totals['pi_seconds'] = round(totals['pi_seconds'] + metrics.get('seconds', 0), 2)
         totals['calls'] += metrics.get('calls', 0)
+        # Only protocols with individual provider receipts can report request hits.
+        for receipt in metrics.get('receipts', []):
+            if not all(isinstance(receipt.get(k), int) for k in ('input', 'cacheRead', 'cacheWrite')):
+                continue
+            cache = totals.setdefault('cache', dict(requests=0, hits=0, read=0, input=0, write=0))
+            cache['requests'] += 1
+            cache['hits'] += int(receipt['cacheRead'] > 0)
+            cache['read'] += receipt['cacheRead']
+            cache['input'] += receipt['input']
+            cache['write'] += receipt['cacheWrite']
+            prompt = cache['read'] + cache['input'] + cache['write']
+            cache['read_fraction'] = round(cache['read'] / prompt, 4) if prompt else None
     return dict(scope='Recorded benchmark trials only. Not account-wide usage or cost.',
                 attempts=len(rows), reported_tokens=sum(g['reported_tokens'] for g in groups.values()),
                 missing_usage=sum(g['missing_usage'] for g in groups.values()), groups=list(groups.values()))

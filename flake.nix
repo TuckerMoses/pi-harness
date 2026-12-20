@@ -18,6 +18,7 @@
         herdrSource = unstable.legacyPackages.${system}.herdr.src;
       };
       pih = import ./nix/runtime.nix runtime;
+      native = import ./nix/native.nix { inherit pkgs extensions; runtime = pih.runtime; };
       pih-work = import ./nix/runtime.nix (runtime // { inherit preview; });
     in {
       homeManagerModules.default = import ./nix/home.nix { inherit runtime preview; };
@@ -25,7 +26,8 @@
         harness = pkgs.runCommand "pi-harness-check" {} ''
         export HOME="$TMPDIR/home" PYTHONPATH=${./pih}
         mkdir -p "$HOME"
-        export PIH_RUNTIME=${pih.runtime}
+        export PIH_RUNTIME=${pih.runtime} TEST_NATIVE=${native} TEST_LOW=${./extensions/low-verbosity.ts}
+        export TEST_TODO=${./extensions/todo-compact.ts}
         export JOURNEY_LIB=${./pih} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
         export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver
         export TEST_WEB=${extensions.web}/dist/index.js
@@ -44,9 +46,14 @@
       '';
       };
       packages.${system} = extensions // {
-        inherit pi bridge pih pih-work team project;
+        inherit pi bridge pih pih-work team project native;
+        native-herdr = let
+          paneProject = import ./nix/team.nix { inherit pkgs extensions; project = true; panes = true; };
+          paneRuntime = import ./nix/runtime.nix (runtime // { project = paneProject; });
+        in import ./nix/native.nix { inherit pkgs extensions; panes = true; runtime = paneRuntime.runtime; };
         browser-preview-user = preview.user;
         browser-preview-frontend = preview.frontend;
+        context-lab = import ./nix/context.nix { inherit pkgs pi extensions pih; };
         shopping-reference = import ./nix/shopping.nix { inherit pkgs pih; };
         shopping-journey = import ./nix/shopping.nix { inherit pkgs pih; navigate = true; };
         browser-user = import ./nix/browser.nix { inherit pkgs pi; profile = "user"; };

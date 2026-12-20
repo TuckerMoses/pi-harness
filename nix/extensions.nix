@@ -27,6 +27,31 @@ let
       '';
     };
 in {
+  live-compact = pkgs.runCommand "pi-live-compact-0.1.8" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/pi-live-compact/-/pi-live-compact-0.1.8.tgz";
+      hash = "sha512-VKwmshE5kqyhBK2xDLrFdiP8I2CaFSM6i55iCoSjkOFN9MLHutKwrvTMrSDh8QvGFxM6QpF1M8tqLJiLYSn+Mg==";
+    };
+  } ''
+    mkdir "$out"
+    tar xf "$src" -C "$out" --strip-components=1
+    test -s "$out/src/extension.js"
+  '';
+  herdr-agents = pkgs.runCommand "pi-herdr-agents-3.12.1" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/pi-herdr-agents/-/pi-herdr-agents-3.12.1.tgz";
+      hash = "sha512-F1YkmjjcWfxkB7Pw1WUCi1s6nad19E1P0o5m2Nc+H9jPc6kE1Y180/j6WZ06xmviY3dIvxx9Vya0cDvPc5jF0g==";
+    };
+    maestro = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/@nubl/maestro/-/maestro-0.1.2.tgz";
+      hash = "sha512-bjnErpW6SnsnJLdNylVSerPQpDGEDnZENzVWTUkj0K5UXgVa0AQVqnpTYYGhREJxQMHO2G4QvoC6XvuJvCEy4A==";
+    };
+  } ''
+    mkdir -p "$out/node_modules/@nubl/maestro"
+    tar xf "$src" -C "$out" --strip-components=1
+    tar xf "$maestro" -C "$out/node_modules/@nubl/maestro" --strip-components=1
+    test -s "$out/pi-extension/subagents/index.ts"
+  '';
   context = pkgs.runCommand "context-mode-2.2.22" {
     src = pkgs.fetchurl {
       url = "https://registry.npmjs.org/context-mode/-/context-mode-2.2.22.tgz";

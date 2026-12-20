@@ -1,0 +1,24 @@
+{ pkgs, pi, extensions, pih }:
+let
+  rev = "6ab2d5e818ab60863d53676f159491edee03687e";
+  src = pkgs.fetchurl {
+    url = "https://codeload.github.com/compactbench/compactbench/tar.gz/${rev}";
+    hash = "sha256-eXcqjyFnIeAYxtizPbeOp72p5EuoDG2WZLakCjaZiy4=";
+  };
+  encodingUrl = "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken";
+  encoding = pkgs.fetchurl {
+    url = encodingUrl;
+    hash = "sha256-Ijkht27pm96ZW3/3OFE+7xAPtR0YyTWXoRO8/+hlsqc=";
+  };
+  cb = pkgs.runCommand "compactbench-public-${rev}" {} ''
+    mkdir -p "$out/encoding"
+    tar -xzf ${src} -C "$out" --strip-components=1
+    ln -s ${encoding} "$out/encoding/${builtins.hashString "sha1" encodingUrl}"
+  '';
+  python = pkgs.python3.withPackages (p: [ p.pydantic p.pydantic-settings p.tiktoken ]);
+in pkgs.writeShellScriptBin "context-lab" ''
+  export PIH_RUNTIME=${pih.runtime} PYTHONPATH=${../pih}:${cb}/src TIKTOKEN_CACHE_DIR=${cb}/encoding
+  export CB_REV=${rev} TODO_SOURCE=${../extensions/todo-compact.ts}
+  export LIVE_COMPACT=${extensions.live-compact}/src/extension.js BILLION=${extensions.billion}/dist/agent/billion-context.js
+  exec ${python}/bin/python3 -Bs ${../benchmarks/context.py} "$@"
+''

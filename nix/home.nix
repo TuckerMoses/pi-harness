@@ -1,4 +1,4 @@
-# No activation scripts, credential copies, or changes to stock Pi.
+# No activation scripts, credential copies or replacement of Pi's writable settings.
 { runtime, preview }:
 { lib, config, ... }:
 let
@@ -11,14 +11,17 @@ let
   references = lib.mapAttrs (_: document) cfg.team.references;
   frontendDesign = if cfg.project.frontendDesign == null then null else document cfg.project.frontendDesign;
   team = import ./team.nix { inherit pkgs extensions references; };
-  project = import ./team.nix { inherit pkgs extensions references frontendDesign; project = true; };
+  panes = cfg.native.backend == "herdr";
+  project = import ./team.nix { inherit pkgs extensions references frontendDesign panes; project = true; };
   pih = import ./runtime.nix (runtime // { inherit team project frontendDesign; }
     // lib.optionalAttrs cfg.browser.enable { inherit preview; });
-  managed = name: source: let dir = ".local/share/pi-harness/${name}"; in {
-    "${dir}/AGENTS.md".text = cfg.team.instructions + lib.optionalString (references != {}) (''
+  native = import ./native.nix { inherit pkgs extensions panes; runtime = pih.runtime; };
+  referenceList = lib.optionalString (references != {}) (''
 
       Read these documents with the read tool when called for by the instructions above:
     '' + lib.concatStringsSep "\n" (lib.mapAttrsToList (key: file: "- ${key}: ${file}") references));
+  managed = name: source: let dir = ".local/share/pi-harness/${name}"; in {
+    "${dir}/AGENTS.md".text = cfg.team.instructions + referenceList;
     "${dir}/settings.json".source = "${source}/settings.json";
     "${dir}/agents".source = "${source}/agents";
     "${dir}/extensions".source = "${source}/extensions";
@@ -34,6 +37,13 @@ in {
       default = null;
       description = "Advisory Claude usage thresholds in percent. Does not enable inference.";
     };
+    native.enable = lib.mkEnableOption "managed roles and automatic routing in ordinary Pi (requires reviewed settings)";
+    native.backend = lib.mkOption {
+      type = lib.types.enum [ "portable" "herdr" ];
+      default = "portable";
+      description = "Select exactly one delegation host. Herdr is an experimental, operator-specific option.";
+    };
+    lowVerbosity = lib.mkEnableOption "concise replies without reducing reasoning effort";
     team.enable = lib.mkEnableOption "an independent, read-only planning profile";
     project.enable = lib.mkEnableOption "a separate trusted working profile with supervised writer delegation";
     browser.enable = lib.mkEnableOption "isolated public static demo review with Chromium (x86_64 Linux)";
@@ -65,8 +75,30 @@ in {
     } {
       assertion = !(cfg.team.enable || cfg.project.enable) || cfg.team.instructions != "";
       message = "Managed profiles require explicit shared instructions via team.instructions.";
+    } {
+      assertion = !panes || (cfg.native.enable && !cfg.project.enable);
+      message = "Herdr requires native roles without the legacy project profile.";
     }];
     home.file = (lib.optionalAttrs cfg.team.enable (managed "team" team))
-      // (lib.optionalAttrs cfg.project.enable (managed "project" project));
+      // (lib.optionalAttrs cfg.project.enable (managed "project" project))
+      // lib.optionalAttrs cfg.lowVerbosity {
+        ".pi/agent/extensions/low-verbosity.ts".source = ../extensions/low-verbosity.ts;
+      }
+      // lib.optionalAttrs (cfg.native.enable && references != {}) {
+        ".pi/agent/AGENTS.md".text = lib.mkAfter referenceList;
+      }
+      // lib.optionalAttrs panes {
+        ".pi/agent/herdr-agents/config.json".text = builtins.toJSON {
+          herdr.backend = "legacy";
+          spawning.maxDepth = 1;
+          persistent.maxAgents = 2;
+        };
+      }
+      // lib.optionalAttrs cfg.native.enable {
+        ".pi/agent/extensions/pi-harness".source = native;
+        ".pi/agent/agents".source = "${project}/agents";
+        ".pi/agent/extensions/subagent/config.json".source = "${project}/extensions/subagent/config.json";
+        ".pi/agent/extensions/pi-permission-system/config.json".source = "${project}/extensions/pi-permission-system/config.json";
+      };
   };
 }

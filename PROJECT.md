@@ -1,4 +1,6 @@
-# Starting a supervised project
+# Earlier supervised project launcher
+
+**Historical experiment. Use [native Pi](NATIVE.md) for the current candidate.** A terminal host restoring plain `pi --session` cannot reconstruct this launcher's special arguments or agent directory. It can restore edit and shell tools without restoring the intended role or permission extension. Do not deploy the following as a host-managed auto-resume workflow.
 
 Use `pih project` for a **trusted, disposable or version-controlled working tree**. It starts one coordinator, not an autonomous team. A session can edit files immediately. You approve individual delegations and shell requests, not individual edits. For read-only planning use `pih --team lead` instead. Plain `pi` is unaffected.
 

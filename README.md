@@ -1,6 +1,6 @@
 # pi-harness
 
-A Nix-built role launcher and trial runner for Pi 1.10.0 on x86_64 Linux. It does not replace `pi`, install packages into the user profile or run inference during a build. This is an experimental checkout, not an activated fleet.
+A Nix-managed environment and trial runner for Pi 1.10.0 on x86_64 Linux. Use **[ordinary `pi` for interactive work](NATIVE.md)**. Home Manager can add native role selection, permission checks and a choice of portable or Herdr workers without replacing Pi, its login or its settings file. `pih` remains available for comparisons, independent evaluation and the earlier launch experiments. Builds never run inference.
 
 ```sh
 nix flake check                    # isolated, no subscription required
@@ -15,9 +15,9 @@ nix build
 
 ## Working on a project
 
-[Project quickstart, recommended role map and evidence](PROJECT.md). `pih map` shows the managed defaults. `pih project 'Build a recipe app'` previews a supervised coordinator; `pih --trusted project 'Build a recipe app'` starts it **after** Home Manager setup and separate account login. `pih --project` also supports local routing and explicit individual roles. Worker edits are real host edits, not sandboxed. `pih doctor` checks account and catalog readiness without prompting a model.
+After the [native setup](NATIVE.md), start `pi`, `pi 'Review the parser change'` or `pi --role engineer`. `pi --role lead` enables supervised delegation. `pi --session PATH` restores a compatible managed role. Edits are real host edits, not sandboxed. See [project memory](MEMORY.md), [benchmark results](benchmarks/README.md) and the [earlier role map](PROJECT.md#why-these-roles). The native backend does not use the launcher's separate agent directory. `pih doctor` checks legacy profiles, not native policy readiness.
 
-## Entry points
+## Legacy launcher and evaluation entry points
 
 An unqualified request is routed locally without a model call. `front`, `lead`, `code`, `research` and `review` are aliases. Add `--trusted` to launch in a trusted terminal with your existing Pi OpenAI login, e.g. `pih --trusted code 'Fix the parser'`. `pih --continue` previews the latest non-team launch profile in this working tree without opening its transcript. `pih --trusted code --continue` resumes the newest matching Engineer session by exact file, with its original launch model, effort and package selection. The team requires `--team` again. A changed role definition, missing session or new override does not silently start another session. This is **host access**, not containment. Project Pi resources, ambient extensions and MCP are disabled; ordinary instruction discovery remains enabled. Model and effort are startup choices, not immutable restrictions inside an interactive session. Do not use an untrusted checkout. `--offline` disables background checks, not inference.
 

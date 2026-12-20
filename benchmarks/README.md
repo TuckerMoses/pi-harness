@@ -146,6 +146,49 @@ Every baseline stopped after the confirmation. With verification, Sol and Astra 
 
 Use native grep for a known literal. This test does not measure context retrieval across compactions or repeated broad queries. Context Mode is restricted to the isolated lab: its serving hooks remain installed even when only two tools are exposed, and each job needs fresh storage. Billion Context loaded against a fixture with ACP subagents and updates disabled. No real account or compression performance tested. The normal launcher does not load either plugin.
 
+### Native Pi and delegation (2026-12-20)
+
+**RUN, scripted providers, real processes.** The previous launcher could resume a transcript with the original built-in tools but without the role prompt, permissions extension or delegation when an external host issued plain `pi --session PATH`. `tests/test_native.py` exercises the replacement through Pi's own discovery, natural prompt routing, `--role`, fresh-start/restore, fork, manual compaction, new session and switch back. Review kept its read-only tools despite implementation requests. Changed policy, absent permissions, conflicting roles, missing OAuth and project overrides stopped before a model request. Unattended delegation was denied. Approved fixtures simulate an operator grant; the models and credentials are loopback substitutes. These are not OS isolation or a restart of a production server.
+
+| Behavior | pi-subagents 0.90.0 | pi-herdr-agents 3.12.1 + Maestro 0.1.2 |
+| --- | --- | --- |
+| Owner reaches worker without lead inference | `/subagents-steer` while working; native and legacy RPC controls passed | ordinary prompt to the child's idle Pi pane passed |
+| Lead sees Scout result | yes | yes, after child completion |
+| Scout sees shared instructions, not private lead text | yes | yes |
+| Scout tool surface | read, ls, find, grep | same plus caller_ping and subagent_done; no shell, edits or recursive spawn |
+| Dependency | portable headless worker | actual isolated Herdr 0.9.5 server and interactive Pi terminals |
+
+`tests/test_steering.py` and `tests/panes.py` test different operator paths. The Herdr fixture observed three parent and three child requests, including one after the completion call; don't assume completion is free. The package's `/subagent scout TASK` convenience command asked the lead model to launch the child, not a direct shell dispatch. No sibling chat, cost advantage, quality ranking, persistent-child restart or interrupted-write recovery was established. Keep the portable backend by default; opt into Herdr for direct terminal work. No unchanged single-role inference benchmarks rerun.
+
+### Completed-task compression and prompt cache (2026-12-20)
+
+**RUN, live OpenAI Sol medium via Pi 1.10.0**, seven independent sessions, 44 calls including two summaries. [Pinned CompactBench public generator and scorer](https://github.com/compactbench/compactbench/tree/6ab2d5e818ab60863d53676f159491edee03687e), **modified** mixed practice case, seed 147. Not the official suite: one opening, one update returned by a fixed evidence tool, one ordered todo and model-authored handoff, a transition prompt, then 12 exact checks. Six opening single-choice probes (first per represented family), six update single/multiple-choice probes. Require full credit, not partial set scores; correct-answer and empty controls passed. Models did not receive probes until after the boundary. The large pair prepended six other generated histories and two updates. It tests length and distraction on the *same* facts, not independent replication. Small arms ran in table order; large pair reversed. No cache warming, model retry or early automatic summary. Explicit Pi compaction used `keepRecentTokens=0` to force a boundary in a short trajectory; this is not default threshold behavior. Checkpoint reinserted that arm's saved handoff after compaction, not a separate repository recovery test.
+
+| Arm | Opening + update /12 | Cache hits / calls | Cached input % | Uncached input | Cache read | Output | Total | s | Trial |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Intact | 6+6 | 5/6 | 81.55 | 44,292 | 195,779 | 869 | 240,940 | 26.96 | `6abe66aa92c439d4883c` |
+| Todo boundary | 6+6 | 5/6 | 79.35 | 44,438 | 170,763 | 858 | 216,059 | 29.42 | `299d225cfa9ae36aaf44` |
+| Live Compact | 6+6 | 5/6 | 80.16 | 46,004 | 185,820 | 926 | 232,750 | 28.00 | `6d0421b9e717e6d9df20` |
+| Forced Pi summary | 6+5 | 4/7 | 57.83 | 80,608 | 110,535 | 1,593 | 192,736 | 45.21 | `2c4e86cd691e227e2a58` |
+| Summary + checkpoint | 6+6 | 4/7 | 57.63 | 81,251 | 110,499 | 1,708 | 193,458 | 50.59 | `ba8592782301cd648234` |
+| Large: todo boundary | 6+5 | 5/6 | 82.74 | 249,900 | 1,198,265 | 1,001 | 1,449,166 | 33.64 | `7b792b7d4b75c15586c4` |
+| Large: intact | 6+6 | 5/6 | 83.05 | 249,626 | 1,223,022 | 764 | 1,473,412 | 28.90 | `851216b65621ca5a7445` |
+
+A hit means `cacheRead > 0`, including partial hits; token coverage is `sum(cacheRead) / sum(input + cacheRead + cacheWrite)`. All cache writes reported zero. Totals include cached tokens and are **not billing figures**. `pih report` exposes per-request receipts and `pih summary` aggregates counts and coverage for protocols that capture them. Check task size before comparing groups.
+
+**Decision: keep ordinary Pi compaction and durable [project memory](../MEMORY.md).** The large intact session reached **249,611 actual input tokens** in one request. Both arms reached 247,497 before completion; the first post-edit request reused 239,059 cached tokens vs 247,494 intact. The unchanged prefix really was reused. But the edit saved about 1.6% of total tokens at this size (10.3% on the shorter case), not uncached input or time. One update answer was lost relative to the intact run; sampling and different handoffs are confounders. One checkpoint result doesn't prove it fixes omissions. Don't enable eager edits by default or equate a high hit rate with better work.
+
+**Prior art and controls.** [Pi Live Compact 0.1.8](https://github.com/MerkyorLynn/pi-live-compact) folds large finished tool results behind the current user span. We lowered its start threshold to 1,000 for the small fixture, retaining the adaptive guard. It cut later than the explicit todo; at high pressure its recent-round guard made no cut here. [@tduyng/pi-context](https://www.npmjs.com/package/@tduyng/pi-context) documents `/collapse` for finished turns (read only). Neither boundary is identical to a checked-off task. `extensions/todo-compact.ts` uses native, persistent context edits only for large successful text inspection results between plan markers. It retains user instructions, decisions, errors and raw session entries. The benchmark substitutes a fixed, pathless evidence tool for inspection tools. `tests/test_todos.py` separately used real local reads and scripted model calls: 1/3/5/10 completed tasks across restarts, no edits on out-of-order completion, original buried values remained in the transcript but not the active projection.
+
+**Scripted only:** Billion Context 0.1.219 with updates and child agents disabled, default and `nudgeGrowthTokens=245000`, went from ~245k to ~14k estimated input on the large fixture; an opening midpoint marker was absent from the outgoing request in both configurations. This is payload inspection, not proof of irrecoverable loss, subscription compatibility or provider cache hits. Keep it out of the real login. No SWE-Atlas/SWE-EVO score or 80k-line project outcome is implied.
+
+```sh
+nix run .#context-lab                  # real local Pi, scripted provider, no inference
+nix run .#context-lab -- --large       # same, larger fixture
+nix run .#context-lab -- --arm compact # scripted forced compaction
+# --execute 1 with ONE eligible arm spends subscription capacity. Repeated IDs are refused.
+```
+
 ## Scope
 
 `smoke.json` pins six task paths from [OpenThoughts-TBLite](https://github.com/open-thoughts/OpenThoughts-TBLite/tree/f075e463472c7790b85793b392dff1fff20cc0e3) as a Harbor input. `jsonl-aggregator` and `monorepo-changelog-cli` are wired to a local adapter; select one with `--task NAME`. This is a **modified protocol**, not a Harbor leaderboard result. Nix replaces mutable environment setup; upstream generator, instruction, oracle and pytest verifier are separate fixed-output downloads. A single-turn model sees the instruction (plus a sample record for JSONL), returns Bash, and cannot directly use tools. Generated Bash runs without network in bubblewrap with read-only data, a minimal closure and tmpfs. A separate sandbox receives only a bounded output file. For the changelog task pytest runs the submitted Python inside that verifier sandbox; it is not a tamper-proof judge. Neither grader is provided to the model. This controls file access but does not implement a full VM or aggregate cgroup limits. Use only reviewed public tasks. No raw model response goes into Git.
