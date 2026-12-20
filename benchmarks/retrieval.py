@@ -45,8 +45,12 @@ def probe(server, prompt, calls, plugin='stock', transcript=None, files=None, ex
             path.write_bytes(json.dumps({**json.loads(header), 'cwd': str(work)}).encode() + b'\n' + rest)
         tools = ['read', 'grep'] if transcript else ['bash', 'grep']
         args = []
-        if plugin in ('context', 'both'):
-            tools += ['ctx_index', 'ctx_search']
+        if plugin in ('context', 'both', 'execute'):
+            if plugin == 'execute':
+                # Fixed benchmark commands only. Both execution tools are shell-equivalent.
+                tools = ['ctx_execute', 'ctx_batch', 'ctx_search']
+            else:
+                tools += ['ctx_index', 'ctx_search']
             args = ['-e', os.environ['CONTEXT_SOURCE']]
             env['CONTEXT_MODE_DATA_DIR'] = str(root / 'index')
             if exclude:

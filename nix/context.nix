@@ -20,6 +20,13 @@ in pkgs.writeShellScriptBin "context-lab" ''
   export PIH_RUNTIME=${pih.runtime} PYTHONPATH=${../pih}:${cb}/src TIKTOKEN_CACHE_DIR=${cb}/encoding
   export CB_REV=${rev} TODO_SOURCE=${../extensions/todo-compact.ts}
   export LIVE_COMPACT=${extensions.live-compact}/src/extension.js BILLION=${extensions.billion}/dist/agent/billion-context.js
+  if [ "''${1:-}" = --general ]; then
+    shift
+    export CONTEXT_SOURCE=${extensions.context}/pi/index.js RECALL_SOURCE=${extensions.recall}/src/index.ts
+    export TEST_PYTEST=${pkgs.python3Packages.pytest}/bin/pytest TEST_NODE=${pkgs.nodejs_24}/bin/node
+    export TEST_CC=${pkgs.stdenv.cc}/bin/cc TEST_GIT=${pkgs.gitMinimal}/bin/git
+    exec ${python}/bin/python3 -Bs ${../benchmarks}/general.py "$@"
+  fi
   if [ "''${1:-}" = --triage ] || [ "''${1:-}" = --recall ]; then
     [ "$#" = 1 ] || { echo 'These scripted checks take no other arguments.' >&2; exit 2; }
     export RECALL_SOURCE=${extensions.recall}/src/index.ts CONTEXT_SOURCE=${extensions.context}/pi/index.js

@@ -176,6 +176,38 @@ Each explicit search was supplied the original topic, not the answer. Full mode 
 
 **Together:** Context Mode preserved the tested staging hints but filtered `history_expand` itself. An additional `ctx_search` recovered the hidden marker. Setting `contextMode.excludeTools` to `["history_expand", "history_grep", "history_recall"]` restored the full requested page immediately. This setting does not isolate indexes. Neither extension is enabled by this benchmark. Prefer testing full recall before adopting a custom equivalent; keep current requirements and test artifacts independently accessible.
 
+### General output reduction and recall (2026-12-20)
+
+**Decision:** keep Pi's native compaction and use `pi-compaction-recall` full mode for branch-local conversation recovery. Start with `autoGate=512` to cover longer requests, based on the sensitivity probe above, not an optimized threshold. For noisy tools use one general pattern: save output before clipping, preserve status, count and preview bounded matches, then narrow or page through the saved original. Use native tools under existing permissions. No framework-specific adapter, second memory store, custom recovery extension or default Context Mode. The benchmark packages are not a deployment. A recall hint can contain an obsolete instruction alongside its replacement; recheck the latest authoritative constraint before acting.
+
+**RUN, scripted, 40 fresh Pi processes plus controls.** [General screen](general.py): ten workloads, 469,080 estimated raw tokens once across cases. Real pytest and Node TAP tests, GCC diagnostics, `git grep` and `git diff` on generated code/data, plus synthetic dependency output (no installer), NDJSON, CSV and a dense retry log. Replay identical bytes and original exit status per arm. The same supplied search terms drive all four arms. No runner-specific extraction. Full logs go to private temporary files, not the model. Results count exact evidence substrings, not judgments of answer quality. The fixed terms favor visible literal matches; this is not a test of semantic retrieval.
+
+| Strategy | First facts /39 | After search /39 | Complete cases /10 | Tool tokens | Total request estimate | Cold wall s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pi Bash: save + literal filter | 38 | 38 | 9 | 1,086 | 20,624 | 2.98 |
+| Context Mode `ctx_execute`: identical filter | 38 | 38 | 9 | 1,096 | 33,408 | 4.83 |
+| `ctx_execute` with intent, then `ctx_search` | 8 | 32 | 7 | 16,942 | 70,798 | 5.36 |
+| `ctx_batch`, then `ctx_search` | 28 | 36 | 7 | 47,080 | 130,904 | 5.39 |
+
+The two literal filters show the exit code and match count, then at most 40 lines, 240 columns per line and 4,096 bytes. The two ranked arms always get a second query with the terms separately, even when already complete. Estimates use the same accounting as the triage screen. Cold time includes startup, tool execution and local scripted responses, not generating the underlying logs. All four missed a buried exception among 3,000 matches for `retry`; a preview isn't exhaustive. Narrow the term, subtract repeated lines, or inspect further ranges. The filter isn't an always-on wrapper; normal commands can still emit large outputs.
+
+**Status controls:** both Context Mode execution tools omitted a successful command's stderr-only warning without `2>&1`. With exit 1 and stdout only, both reported the exit in text but not as a tool error. A failed command followed by success in a batch did not preserve the earlier exit code; plain shell sequencing has the same risk. Capture streams and status per command. `ctx_execute` and `ctx_batch` execute code and are not appropriate for workers denied shell access. No managed role was changed.
+
+**RUN, live Sol medium, [bounded reading calibration](interpretation.py).** Three different matched inputs: find failing receipt numbers in Node TAP, sum only paid orders in a JSON lines report, identify GCC errors among warnings. Each task also required the latest numeric rerun limit. Real full-mode recall supplied both versions from a synthetic transcript after four deliberately lossy automatic compactions. Each pair got the same question and hints. Sol picked one to three literal terms per search, at most two searches. A separate unauthenticated scripted Pi ran the fixed replay using those terms as data, with either the native filter or `ctx_batch` (best ranked first-pass coverage); no model-written commands, direct host access or live plugin access. The signed-in Pi interpreted the returned text. Alternating order, exact typed JSON checks, one sample per cell. This measures searching and interpreting evidence, not autonomous shell programming or a live 250k coding session.
+
+| Strategy | Task | Corrected limit | Both | Calls | Uncached input | Cache read | Output | Total reported | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native | 3/3 | 2/3 | 2/3 | 6 | 5,707 | 0 | 345 | 6,052 | 31.79 |
+| Context Mode batch | 3/3 | 3/3 | 3/3 | 9 | 35,329 | 17,673 | 537 | 53,539 | 38.46 |
+
+Native missed the corrected limit on the JSON lines task despite receiving the hint. Only the checks were retained; the cause is unknown. The one difference is not evidence of a plugin effect on recall. Every batch session used both searches, versus one each for native. Totals include cached tokens, not account cost. Times include search replay, not shared setup. IDs by task, native / batch: `43df425c6b6bbbf6c0a4` / `2ba9f1305bf9ee4e20ad`, `1e19c1a2887be6047bb1` / `26d86295d62418cc4b96`, `0a7260472634e10460f6` / `df517852a090438826ec`.
+
+```sh
+nix run .#context-lab -- --general          # scripted screen and status controls
+nix run .#context-lab -- --general --check  # synthetic transcript, hint and view probes
+# --general --execute 6 spends subscription capacity: six sessions, at most 18 calls. No repeats.
+```
+
 ### Native Pi and delegation (2026-12-20)
 
 **RUN, scripted providers, real processes.** The previous launcher could resume a transcript with the original built-in tools but without the role prompt, permissions extension or delegation when an external host issued plain `pi --session PATH`. `tests/test_native.py` exercises the replacement through Pi's own discovery, natural prompt routing, `--role`, fresh-start/restore, fork, manual compaction, new session and switch back. Review kept its read-only tools despite implementation requests. Changed policy, absent permissions, conflicting roles, missing OAuth and project overrides stopped before a model request. Unattended delegation was denied. Approved fixtures simulate an operator grant; the models and credentials are loopback substitutes. These are not OS isolation or a restart of a production server.

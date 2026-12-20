@@ -48,6 +48,12 @@ Native `pi --session` restores the policy from the installed extension, not from
 
 Writer roles can edit without confirmation per file. Shell and model-requested delegation require approval. Workers receive a fresh contract and named scope; Engineer, Frontend and Tester can write, but no worker receives a shell. Read-only workers inspect. Review the actual diff and evidence. The explicit host command interface, other extensions and humans are outside the model tool gate. Start with a reversible slice in a disposable working tree. Keep a [repository checkpoint](MEMORY.md).
 
+## Long sessions and noisy commands
+
+The [benchmark decision](benchmarks/README.md#general-output-reduction-and-recall-2026-12-20) is native Pi compaction plus branch-local Compaction Recall, with native capture and search for tool output. Recall is selected for integration, **not loaded by this module yet**. Don't rely on being able to search old tool-result bodies via conversation recall. Keep authoritative decisions in the repository and check for later corrections.
+
+For any high-volume command, use the normal approval path. Save both streams privately **before** Pi can clip output, preserve each command's exit status, then return a short preview, match count and a handle to the original. Refine by literal, path, range or surrounding lines. A preview is not a complete result: if matches overflow the budget, narrow the query or page through them. If no matches explain a failure, inspect the tail and stderr. Use a runner's structured output when convenient, not as a requirement. Keep logs outside Git, restrict them to the authorized job, and remove them when done. Do not give shell-equivalent tools to read-only or shell-less workers.
+
 ## Side questions
 
 With `programs.pi-harness.btw.enable`, Home Manager links the pinned [btw-pi 0.4.0](https://github.com/EgorYolkin/btw-pi) at `.pi/agent/extensions/btw.ts`. Pi discovers it at startup, including ordinary `pi --session` restores. After activation, use `/reload` in an idle existing session or restart. It does not load with `--no-extensions`.
