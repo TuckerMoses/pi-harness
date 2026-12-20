@@ -1,0 +1,35 @@
+{
+  "agents": [{"name": "oracle"}],
+  "tasks": [
+    {
+      "git_url": "https://github.com/open-thoughts/OpenThoughts-TBLite.git",
+      "git_commit_id": "f075e463472c7790b85793b392dff1fff20cc0e3",
+      "path": "server-log-analysis"
+    },
+    {
+      "git_url": "https://github.com/open-thoughts/OpenThoughts-TBLite.git",
+      "git_commit_id": "f075e463472c7790b85793b392dff1fff20cc0e3",
+      "path": "jsonl-aggregator"
+    },
+    {
+      "git_url": "https://github.com/open-thoughts/OpenThoughts-TBLite.git",
+      "git_commit_id": "f075e463472c7790b85793b392dff1fff20cc0e3",
+      "path": "bash-log-processor-fix"
+    },
+    {
+      "git_url": "https://github.com/open-thoughts/OpenThoughts-TBLite.git",
+      "git_commit_id": "f075e463472c7790b85793b392dff1fff20cc0e3",
+      "path": "etl_checkpoint_resume_bug"
+    },
+    {
+      "git_url": "https://github.com/open-thoughts/OpenThoughts-TBLite.git",
+      "git_commit_id": "f075e463472c7790b85793b392dff1fff20cc0e3",
+      "path": "fix_async_worker_queue"
+    },
+    {
+      "git_url": "https://github.com/open-thoughts/OpenThoughts-TBLite.git",
+      "git_commit_id": "f075e463472c7790b85793b392dff1fff20cc0e3",
+      "path": "monorepo-changelog-cli"
+    }
+  ]
+}

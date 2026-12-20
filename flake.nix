@@ -1,0 +1,36 @@
+{
+  description = "Role profiles and reproducible trials for Pi";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/048a61b1bf7f1d58f3103da0f7f4b2da8e5c261c";
+  inputs.unstable.url = "github:NixOS/nixpkgs/23bf3288d87fd6d46b0f2ef6e7050b770839f5d6";
+  outputs = { self, nixpkgs, unstable }:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+      pi = unstable.legacyPackages.${system}.pi-coding-agent;
+      extensions = import ./nix/extensions.nix { inherit pkgs; };
+      bridge = import ./nix/bridge.nix { inherit pkgs pi; };
+      pih = import ./nix/runtime.nix { inherit pkgs pi extensions bridge; };
+    in {
+      homeManagerModules.default = import ./nix/home.nix { inherit pih; };
+      checks.${system} = {
+        harness = pkgs.runCommand "pi-harness-check" {} ''
+        export HOME="$TMPDIR/home" PYTHONPATH=${./pih}
+        mkdir -p "$HOME"
+        export PIH_RUNTIME=${pih.runtime}
+        ${pkgs.python3}/bin/python3 -B ${./tests/test_harness.py} -v
+        touch "$out"
+      '';
+        intercom = pkgs.runCommand "pi-intercom-routing-check" {} ''
+        export HOME="$TMPDIR/home" PI_CODING_AGENT_DIR="$TMPDIR/agent"
+        mkdir "$HOME" "$PI_CODING_AGENT_DIR"
+        loader=${pkgs.tsx}/lib/tsx/dist/loader.mjs
+        timeout 30 ${pkgs.nodejs_24}/bin/node --import "$loader" ${./tests/intercom.mjs} ${extensions.intercom} "$loader"
+        touch "$out"
+      '';
+      };
+      packages.${system} = extensions // {
+        inherit pi bridge pih;
+        default = pih;
+      };
+    };
+}

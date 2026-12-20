@@ -1,0 +1,62 @@
+{
+  "models": {
+    "astra": "openai/gpt-6.3-astra",
+    "sol": "openai/gpt-6.2-sol",
+    "mini": "openai/gpt-5.4-mini",
+    "fable": "claude-bridge/claude-fable-5-2"
+  },
+  "aliases": {"front": "frontend", "lead": "orchestrator", "code": "engineer", "review": "reviewer", "research": "researcher"},
+  "capabilities": {
+    "inspect": ["read", "ls", "grep", "find"],
+    "implement": ["edit", "write", "bash"]
+  },
+  "packages": {
+    "nicobailon": {"roles": ["orchestrator"], "kind": "delegation", "tools": ["subagent", "subagents_enable", "subagent_supervisor", "bg_wait"]},
+    "tintinweb": {"roles": ["orchestrator"], "kind": "delegation", "tools": ["Agent", "get_subagent_result", "steer_subagent"]},
+    "ponytail": {"roles": ["engineer", "reviewer"], "kind": "prompt"},
+    "codemode": {"roles": ["scout", "architect", "engineer", "tester", "researcher"], "kind": "builtin", "tools": ["codemode"]}
+  },
+  "roles": {
+    "general": {
+      "model": "sol", "effort": "medium", "capabilities": ["inspect"],
+      "prompt": "Answer questions or investigate the workspace. Recommend a specific handoff if implementation or coordination is warranted."
+    },
+    "orchestrator": {
+      "model": "astra", "effort": "high", "capabilities": ["inspect"],
+      "children": ["architect", "scout", "engineer", "frontend", "tester", "reviewer", "researcher"],
+      "prompt": "Own scope, budget, dependencies and integration. Delegate only independent, bounded assignments when delegation tools are available. Give each worker a write scope, completion check and stop condition. Never invent a worker result. Report evidence and unresolved decisions."
+    },
+    "architect": {
+      "model": "astra", "effort": "high", "capabilities": ["inspect"],
+      "prompt": "Identify nonnegotiable constraints, compare alternatives and recommend a design with interfaces, failure modes and a verification plan. Do not implement it."
+    },
+    "frontend": {
+      "model": "astra", "effort": "high", "capabilities": ["inspect", "implement"], "children": ["user"],
+      "prompt": "Implement the interface against the workflow. Check mobile, desktop, keyboard, error and empty states. Request fresh independent usability review only on a reviewable revision. Do not suggest the correct clicks. Never claim browser verification without evidence."
+    },
+    "engineer": {
+      "model": "sol", "effort": "medium", "capabilities": ["inspect", "implement"],
+      "prompt": "Implement the assigned behavior within scope. Preserve unrelated work. Verify the change and report what remains untested. Escalate changes to shared contracts."
+    },
+    "tester": {
+      "model": "sol", "effort": "medium", "capabilities": ["inspect", "implement"],
+      "prompt": "Write discriminating regression tests. Establish that a broken implementation fails, then check the candidate. Do not repair production code or weaken assertions."
+    },
+    "reviewer": {
+      "model": "sol", "effort": "high", "capabilities": ["inspect"],
+      "prompt": "Independently assess the change against requirements. Report only actionable defects, location, impact and reproduction. Distinguish evidence from uncertainty; a clean diff is allowed."
+    },
+    "researcher": {
+      "model": "sol", "effort": "medium", "capabilities": ["inspect"],
+      "prompt": "Compare sources and cite precise evidence. Distinguish primary evidence from inference. Never send private data to a search provider."
+    },
+    "scout": {
+      "model": "mini", "effort": "low", "capabilities": ["inspect"],
+      "prompt": "Locate evidence, trace the relevant paths, and return concise references with gaps. Do not modify the workspace or infer facts from filenames alone."
+    },
+    "user": {
+      "model": "mini", "effort": "low", "capabilities": [],
+      "prompt": "Attempt the goal using only visible controls. Report the outcome, points of confusion and observed evidence. Do not invent success or look for implementation hints."
+    }
+  }
+}

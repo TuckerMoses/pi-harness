@@ -1,0 +1,117 @@
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import bench
+import delegation
+from profiles import command, resolve, route, subscription
+
+
+class TestProfiles(unittest.TestCase):
+    def test_entry_points(self):
+        examples = {
+            'Redesign the dashboard': 'frontend',
+            'Fix cramped navigation on mobile': 'frontend',
+            'Build a button': 'frontend',
+            'Build a recipe application with accounts and shared lists': 'orchestrator',
+            'Add a frontend and backend with migrations': 'orchestrator',
+            'How does authentication work?': 'scout',
+            'Fix the failing Nix build': 'engineer',
+            'Review this layout': 'reviewer',
+            'Write tests for the queue': 'tester',
+            'What are the trade-offs of PostgreSQL?': 'architect',
+            'Research two libraries': 'researcher',
+            'What is a closure?': 'general',
+        }
+        for text, role in examples.items():
+            with self.subTest(text=text):
+                self.assertEqual(route(text), role)
+
+    def test_roles(self):
+        self.assertEqual(resolve('front')['children'], ['user'])
+        self.assertNotIn('user', resolve('lead')['children'])
+        for model in ('mini', 'sol', 'astra'):
+            self.assertIn('--no-tools', command(resolve('user', model)))
+        for role in ('reviewer', 'scout', 'architect', 'user'):
+            self.assertFalse({'write', 'bash', 'edit'}.intersection(resolve(role)['tools']))
+        with self.assertRaises(ValueError):
+            resolve('front', packages=['nicobailon'])
+        with self.assertRaises(ValueError):
+            resolve('lead', packages=['nicobailon', 'tintinweb'])
+        with self.assertRaises(ValueError):
+            resolve('user', packages=['ponytail'])
+        self.assertEqual(resolve('code', 'example/model-x')['model'], 'example/model-x')
+
+    def test_no_paid_fallback(self):
+        with self.assertRaises(ValueError):
+            subscription(resolve('lead', 'fable'), '.', {})
+        with tempfile.TemporaryDirectory() as tmp, patch('profiles.subprocess.run') as query:
+            query.return_value.stdout = '{"status":"ready","authType":"api_key"}'
+            with self.assertRaises(ValueError):
+                subscription(resolve('code'), tmp, {'HOME':tmp})
+
+
+class TestBench(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        with patch.dict(os.environ, XDG_STATE_HOME=home.name):
+            self.db = bench.ledger()
+        self.addCleanup(self.db.close)
+        self.profiles = [resolve('code'), resolve('code', packages=['ponytail'])]
+        self.queue = list(bench.plan(self.profiles, 2))
+
+    def test_abba_and_resume(self):
+        self.assertEqual([p['profile'] for _,p in self.queue], self.profiles + self.profiles[::-1])
+        with patch('bench.infer', return_value=(b'x', {})) as infer, patch('task.compute', return_value=b'bad'), patch('task.grade', return_value=False):
+            bench.run(self.db, self.queue, 1)
+            bench.run(self.db, self.queue, 1)
+            self.assertEqual(infer.call_count, 2)
+            self.assertEqual(self.db.execute('select count(*) from trials where status="fail"').fetchone()[0], 2)
+
+    def test_verifier_retry_does_not_repeat_inference(self):
+        with patch('bench.infer', return_value=(b'x', {})) as infer, patch('task.compute', side_effect=[RuntimeError(), b'output']), patch('task.grade', return_value=True):
+            with self.assertRaises(RuntimeError):
+                bench.run(self.db, self.queue[:1], 1)
+            bench.run(self.db, self.queue[:1], 1)
+            self.assertEqual(infer.call_count, 1)
+
+    def test_provider_pause(self):
+        trials = list(bench.plan([resolve('code','fable'), resolve('code')], 1))
+        with patch('bench.infer', side_effect=RuntimeError()) as infer:
+            for _ in range(2):
+                with self.assertRaises(RuntimeError):
+                    bench.run(self.db, trials, 1)
+            infer.assert_called_once_with(resolve('code'))
+
+    def test_event_stream(self):
+        profile = resolve('code')
+        provider, model = profile['model'].split('/')
+        msg = dict(provider=provider, model=model, role='assistant', stopReason='stop',
+                   usage={'input': 12, 'output': 3}, content=[{'type':'text','text':'```bash\necho hi\n```'}])
+        stream = b'\n'.join(json.dumps(e).encode() for e in [
+            dict(type='message_end', message=msg), dict(type='agent_end', messages=[msg]),
+            dict(type='agent_settled', aborted=False)])
+        script, tokens = bench.extract(stream, profile['model'])
+        self.assertEqual(script, b'echo hi')
+        self.assertEqual(tokens['input'], 12)
+        self.assertIsNone(tokens['cacheRead'])
+        with self.assertRaises(RuntimeError):
+            bench.extract(stream, 'other/model')
+        with self.assertRaises(RuntimeError):
+            bench.extract(stream.split(b'\n')[0], profile['model'])
+
+
+class TestDelegation(unittest.TestCase):
+    def test_real_extensions_scripted_provider(self):
+        for package in ('nicobailon', 'tintinweb'):
+            for nested in (False, True):
+                with self.subTest(package=package, nested=nested):
+                    print(delegation.run(package, nested))
+
+
+if __name__ == '__main__':
+    unittest.main()

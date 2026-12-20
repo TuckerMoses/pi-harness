@@ -1,0 +1,45 @@
+# Provider only. The deployment supplies the path to the local Claude Code executable.
+{ pkgs, pi }:
+let
+  version = "0.13.3";
+  lock = pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/elidickinson/pi-claude-bridge/a9a9b3a7a6dad7c7bb5603fa78c8484f0a2508a3/package-lock.json";
+    hash = "sha256-kSKjvgJXotgSZb2n+AAqva49lJBngbuNnm2z9WzbJJs=";
+  };
+  bridge = pkgs.buildNpmPackage {
+    pname = "pi-claude-bridge";
+    inherit version;
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/pi-claude-bridge/-/pi-claude-bridge-${version}.tgz";
+      hash = "sha512-bkieoHT7BODs1htHVNd1NXTV1K2VsphmKEVZbi8l8jb+fqf1u5zXP9xENYQ0QZm2VIjWbRdiXFYoVUPXqMc4iQ==";
+    };
+    # npm's tarball omits the lock. Omit upstream dev tools, Pi peers (provided by
+    # the pinned host), and optional SDK executables for other platforms.
+    postPatch = ''
+      ${pkgs.jq}/bin/jq 'del(.devDependencies, .peerDependencies, .scripts)' package.json > manifest
+      mv manifest package.json
+      ${pkgs.jq}/bin/jq --slurpfile manifest package.json '
+        .version = $manifest[0].version | .packages[""] = $manifest[0] |
+        .packages |= with_entries(select(.value.dev != true and .value.optional != true)) |
+        del(.packages["node_modules/@anthropic-ai/claude-agent-sdk"].optionalDependencies)
+      ' ${lock} > package-lock.json
+    '';
+    npmDepsHash = "sha256-en1oGUlZ9JbZZSipcsg0vWDp9ccc+qGOHTuMiFMMs9k=";
+    npmFlags = [ "--ignore-scripts" "--legacy-peer-deps" ];
+    dontNpmBuild = true;
+    installPhase = ''
+      mkdir -p "$out"
+      cp -r package.json src node_modules LICENSE "$out/"
+    '';
+    # No credentials or inference. Test registration in the actual pinned Pi.
+    doInstallCheck = true;
+    installCheckPhase = ''
+      export HOME="$TMPDIR/home" PI_CODING_AGENT_DIR="$TMPDIR/home/.pi/agent"
+      mkdir -p "$PI_CODING_AGENT_DIR"
+      cd "$HOME"
+      ${pi}/bin/pi --offline --no-extensions --no-mcp -e "$out/src/index.ts" \
+        --list-models claude-fable-5-2 > models
+      grep -E '^claude-bridge +claude-fable-5-2 ' models
+    '';
+  };
+in bridge
