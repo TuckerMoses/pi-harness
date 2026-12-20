@@ -31,19 +31,42 @@ function checkSandbox() {
   assert(renderer, 'no sandboxed renderer found');
 }
 
+const preview = process.env.BROWSER_PREVIEW === '1';
+const policy = preview ? [
+  "default-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'none'",
+  "sandbox allow-scripts allow-same-origin", "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "font-src 'self'", "worker-src 'none'",
+].join('; ') : "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:";
+
+function assets() {
+  if (!preview) return new Map([['/', ['text/html; charset=utf-8', readFileSync('/app/site.html')]]]);
+  // The host validator passed a sealed byte bundle, not a directory. No URL
+  // interpolation, decoding, path resolution, directory index or SPA fallback.
+  const files = new Map();
+  for (const [path, mime, data] of JSON.parse(readFileSync('/app/demo.json', 'utf8'))) {
+    files.set(path, [mime, Buffer.from(data, 'base64')]);
+  }
+  assert(files.has('/index.html'));
+  files.set('/', files.get('/index.html'));
+  return files;
+}
+
 export async function fixture() {
-  const page = readFileSync('/app/site.html');
+  const files = assets();
   let served = false;
   const site = createServer((req, res) => {
-    if (req.method !== 'GET' || req.url !== '/' || req.headers.host !== host) {
+    const path = preview ? req.url.split('?', 1)[0] : req.url;
+    if (req.method !== 'GET' || req.headers.host !== host || !files.has(path)) {
       res.writeHead(404).end();
       return;
     }
-    served = true;
+    if (path === '/') served = true;
+    const [mime, data] = files.get(path);
     res.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:",
-    }).end(page);
+      'Content-Type': mime, 'Content-Security-Policy': policy,
+      'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+      'Cross-Origin-Resource-Policy': 'same-origin', 'Cache-Control': 'no-store',
+    }).end(data);
   });
   site.listen(0, '127.0.0.1');
   await once(site, 'listening');

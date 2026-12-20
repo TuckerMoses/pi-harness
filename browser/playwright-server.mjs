@@ -17,6 +17,19 @@ try {
   const context = await browser.newContext({
     viewport: { width: 800, height: 480 }, acceptDownloads: false, serviceWorkers: 'block',
   });
+  if (process.env.BROWSER_PREVIEW === '1') {
+    // MCP intercepts network requests by origin. Also fail closed on a second
+    // page, subframe or non-HTTP navigation that would not hit the HTTP server.
+    let opened = false;
+    const stop = () => { void browser.close(); };
+    context.on('page', page => {
+      if (opened) return stop();
+      opened = true;
+      page.on('framenavigated', frame => {
+        if (frame !== page.mainFrame() || !frame.url().startsWith(origin + '/')) stop();
+      });
+    });
+  }
   const server = await createConnection({
     capabilities: ['vision'], snapshot: { mode: 'none' }, codegen: 'none',
     network: { allowedOrigins: [origin] }, outputDir: '/tmp/artifacts', imageResponses: 'allow',
