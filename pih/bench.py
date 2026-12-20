@@ -272,10 +272,17 @@ def run(db, trials, budget):
         print(trial_id, profile['model'], profile['packages'], status, json.dumps(metrics), flush=True)
 
 
+def blocked_models(profiles):
+    return sorted({p['model'] for p in profiles if not p['model'].startswith('openai/')})
+
+
 def run_trials(trials, budget):
     if not 1 <= budget <= 4:
         raise ValueError('choose an explicit batch of 1 to 4 requests')
     trials = list(trials)
+    blocked = blocked_models(spec['profile'] for _, spec in trials)
+    if blocked:
+        raise ValueError('entire batch paused: unverified subscription/usage for ' + ', '.join(blocked))
     if any(spec['task'] in task.REVIEWS for _, spec in trials):
         if budget != 1:
             raise ValueError('review pilot: one new two-turn trial per invocation')

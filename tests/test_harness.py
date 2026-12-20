@@ -98,6 +98,14 @@ class TestBench(unittest.TestCase):
             bench.run(self.db, self.queue[:1], 1)
             self.assertEqual(infer.call_count, 1)
 
+    def test_blocked_comparator_never_spends_on_baseline(self):
+        trials = bench.plan([resolve('code'), resolve('code', 'fable')], 1)
+        with patch('bench.infer') as infer, patch('task.controls') as controls:
+            with self.assertRaisesRegex(ValueError, 'entire batch paused'):
+                bench.run_trials(trials, 1)
+            infer.assert_not_called()
+            controls.assert_not_called()
+
     def test_provider_pause(self):
         trials = list(bench.plan([resolve('code','fable'), resolve('code')], 1))
         with patch('bench.infer', side_effect=RuntimeError()) as infer:

@@ -111,11 +111,15 @@ def cli():
                 parser.error('MCP evidence checks do not allow package overrides')
             adapter = 'MCP evidence, two turns, one read'
             profiles = [dict(p, tools=evidence.NAMES) for p in profiles]
+        supported = bool(names) and all(PROFILES['packages'][k]['kind'] == 'prompt'
+                                        for p in profiles for k in p['packages'])
         if args.execute is None:
             print(json.dumps(dict(profiles=profiles, tasks=names, repeats=args.repeats,
-                                  adapter=adapter), indent=2))
+                                  adapter=adapter if supported else None,
+                                  planned_trials=len(names) * len(profiles) * args.repeats if supported else 0,
+                                  blocked_models=bench.blocked_models(profiles)), indent=2))
             return
-        if not names or any(PROFILES['packages'][k]['kind'] != 'prompt' for p in profiles for k in p['packages']):
+        if not supported:
             parser.error('no qualified live adapter for this role/package combination')
         trials = (trial for i, name in enumerate(names)
                   for trial in bench.plan(profiles if i % 2 == 0 else profiles[::-1], args.repeats, name))
