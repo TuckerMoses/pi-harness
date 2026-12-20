@@ -1,5 +1,6 @@
 """Paired, resumable trials. The host Pi has no tools; only the judge runs submitted code."""
-from contextlib import closing
+from contextlib import closing, contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -19,16 +20,33 @@ def plan(profiles, repeats, name=task.DEFAULT):
         raise ValueError('repeats must be in [1,20]')
     if len({json.dumps(p, sort_keys=True) for p in profiles}) != len(profiles):
         raise ValueError('duplicate configurations')
+    if any(p['role'] != task.role(name) for p in profiles):
+        raise ValueError('task requires ' + task.role(name))
+    protocol = 'one-shot-json' if name in task.FIXTURES else 'one-shot-bash'
     for i in range(repeats):
         for profile in profiles[::1 if i % 2 == 0 else -1]:
-            spec = dict(profile=profile, repetition=i, task=name, protocol='one-shot-bash',
+            spec = dict(profile=profile, repetition=i, task=name, protocol=protocol,
                         revision=task.TASKS[name]['revision'], runtime=os.environ['PIH_RUNTIME'],
                         implementation=str(Path(__file__).parent))
             data = json.dumps(spec, sort_keys=True)
             yield hashlib.sha256(data.encode()).hexdigest()[:20], spec
 
 
-def extract(stdout, model):
+def error_category(message):
+    # Persist a category, not raw error text, HTTP bodies, headers or account details.
+    for category, pattern in [
+        ('quota_or_limit', r'\b429\b|rate.limit|quota|credits|usage limit|overage'),
+        ('unsupported_model', r'model.{0,150}(not (supported|available|found)|unsupported|does not exist)|access to (this |the )?model|model_not_found'),
+        ('authentication', r'\b40[13]\b|unauthorized|forbidden|authentication|sign.in'),
+        ('bad_request', r'\b400\b|invalid.request|unsupported'),
+        ('transport', r'connection|network|timeout|timed out|fetch failed'),
+    ]:
+        if re.search(pattern, message, re.I):
+            return category
+    return 'unclassified'
+
+
+def extract(stdout, model, script=True):
     turns = []
     settled = False
     for line in stdout.split(b'\n'):
@@ -42,15 +60,32 @@ def extract(stdout, model):
         if event['type'] == 'agent_settled':
             settled = not event['aborted']
     if not settled or len(turns) != 1 or turns[0]['stopReason'] != 'stop':
-        raise RuntimeError('incomplete response; review before retry')
+        category = error_category(turns[-1].get('errorMessage', '')) if turns else 'no_assistant_response'
+        raise RuntimeError(f'incomplete response ({category}); review before retry')
     msg = turns[0]
     if msg['provider'] + '/' + msg['model'] != model:
         raise RuntimeError('provider or model changed')
     answer = ''.join(c['text'] for c in msg['content'] if c['type'] == 'text').strip()
     block = re.fullmatch(r'```(?:sh|bash)?\n(.*?)\n```', answer, flags=re.S)
-    program = block[1] if block else answer
+    program = block[1] if script and block else answer
     usage = {k: msg['usage'].get(k) for k in ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens')}
     return program.encode(), usage
+
+
+def one_shot_command(profile, tmp, prompt):
+    # Project settings only take effect with trust. Approve this empty private
+    # directory, never the launcher's cwd or a checkout containing task files.
+    root = Path(tmp)
+    if any(root.iterdir()):
+        raise ValueError('one-shot workspace must be empty')
+    (root / '.pi').mkdir(mode=0o700)
+    (root / '.pi/settings.json').write_text(json.dumps({
+        'retry': {'enabled': False, 'maxRetries': 0, 'provider': {'maxRetries': 0}},
+        'compaction': {'enabled': False}, 'cacheWarming': 'off', 'enableAnalytics': False,
+    }))
+    cmd = command({**profile, 'tools': []})
+    cmd[cmd.index('--no-approve')] = '--approve'
+    return cmd + ['--no-context-files', '--no-session', '--mode', 'json', '--', prompt]
 
 
 def infer(profile, name):
@@ -60,22 +95,36 @@ def infer(profile, name):
     env = dict(HOME=str(Path.home()), PATH=RUNTIME['tools'], PI_OFFLINE='1', LANG='C.UTF-8')
     with TemporaryDirectory() as tmp:
         subscription(profile, tmp, env)
-        cmd = command({**profile, 'tools': []})
-        cmd += ['--no-context-files', '--no-session', '--mode', 'json', '--', task.prompt(name)]
+        cmd = one_shot_command(profile, tmp, task.prompt(name))
         started = time.monotonic()
         proc = subprocess.run(cmd, cwd=tmp, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=150)
         elapsed = round(time.monotonic() - started, 2)
     if proc.returncode:
-        raise RuntimeError('Pi failed; not retrying or changing provider')
-    program, usage = extract(proc.stdout, profile['model'])
+        category = error_category(proc.stderr.decode(errors='replace'))
+        raise RuntimeError(f'Pi failed ({category}); not retrying or changing provider')
+    program, usage = extract(proc.stdout, profile['model'], name not in task.FIXTURES)
     return program, dict(seconds=elapsed, bytes=len(program), usage=usage)
 
 
-def ledger():
+def state():
     root = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'pi-harness'
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    db = sqlite3.connect(root / 'trials.sqlite')
+    return root
+
+
+@contextmanager
+def exclusive():
+    with (state() / 'runner.lock').open('a') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('another benchmark runner is active') from None
+        yield
+
+
+def ledger():
+    db = sqlite3.connect(state() / 'trials.sqlite')
     db.execute('CREATE TABLE IF NOT EXISTS trials(id TEXT PRIMARY KEY, spec TEXT, status TEXT, '
                'started INTEGER, metrics TEXT, program BLOB)')
     return db
@@ -96,6 +145,26 @@ def report(db):
     return rows
 
 
+def acknowledge(db, trial_id):
+    # Mark the attempt reviewed, never eligible for re-execution.
+    with db:
+        changed = db.execute("UPDATE trials SET status='reviewed' WHERE id=? "
+                             "AND status IN ('interrupted','running')", (trial_id,))
+        if not changed.rowcount:
+            raise ValueError('expected the ID of an unresolved claim')
+
+
+def check_breaker(db, model):
+    for key, raw, metrics in db.execute("SELECT id,spec,metrics FROM trials WHERE status IN ('running','interrupted')"):
+        failed = json.loads(raw)['profile']['model']
+        if failed.split('/')[0] != model.split('/')[0]:
+            continue
+        failure = (json.loads(metrics) if metrics else {}).get('failure')
+        if failed != model and failure == 'unsupported_model':
+            continue
+        raise RuntimeError(f'blocked by {key}: {failure or "unresolved request"}; review before continuing')
+
+
 def run(db, trials, budget):
     # Claim BEFORE inference. An interrupted request is deliberately not retried:
     # after a crash we cannot know whether the provider already charged for it.
@@ -104,8 +173,8 @@ def run(db, trials, budget):
         if not profile['model'].startswith('openai/'):
             print(trial_id, 'paused: unverified provider usage/billing')
             continue
-        if profile['role'] != 'engineer':
-            raise ValueError('one-shot fixture is for the engineer role')
+        if profile['role'] != task.role(spec['task']):
+            raise ValueError('trial role mismatch')
         row = db.execute('SELECT status,metrics,program FROM trials WHERE id=?', (trial_id,)).fetchone()
         if row and row[0] != 'submitted':
             print(trial_id, row[0], row[1] or '')
@@ -116,15 +185,18 @@ def run(db, trials, budget):
             if not budget:
                 print(trial_id, 'queued')
                 continue
+            check_breaker(db, profile['model'])
             with db:
                 db.execute('INSERT INTO trials VALUES (?,?,?, ?,NULL,NULL)',
                            (trial_id, json.dumps(spec), 'running', int(time.time())))
             budget -= 1
             try:
                 program, metrics = infer(profile, spec['task'])
-            except BaseException:
+            except BaseException as exc:
+                kind = re.search(r'^(?:incomplete response|Pi failed) \(([a-z_]+)\)', str(exc))
+                info = json.dumps({'failure': kind[1] if kind else type(exc).__name__})
                 with db:
-                    db.execute("UPDATE trials SET status='interrupted' WHERE id=?", (trial_id,))
+                    db.execute("UPDATE trials SET status='interrupted',metrics=? WHERE id=?", (info, trial_id))
                 raise
             with db:
                 db.execute("UPDATE trials SET status='submitted',metrics=?,program=? WHERE id=?",
@@ -143,5 +215,5 @@ def run_trials(trials, budget):
     trials = list(trials)
     for name in sorted({spec['task'] for _, spec in trials}):
         print(task.controls(name), flush=True)
-    with closing(ledger()) as db:
+    with exclusive(), closing(ledger()) as db:
         run(db, trials, budget)

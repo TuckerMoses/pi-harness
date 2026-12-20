@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import bench
 import delegation
+import task
 from profiles import command, resolve, route, subscription
 
 
@@ -32,7 +33,7 @@ class TestProfiles(unittest.TestCase):
     def test_roles(self):
         self.assertEqual(resolve('front')['children'], ['user'])
         self.assertNotIn('user', resolve('lead')['children'])
-        for model in ('mini', 'sol', 'astra'):
+        for model in ('luna', 'sol', 'astra'):
             self.assertIn('--no-tools', command(resolve('user', model)))
         for role in ('reviewer', 'scout', 'architect', 'user'):
             self.assertFalse({'write', 'bash', 'edit'}.intersection(resolve(role)['tools']))
@@ -89,6 +90,32 @@ class TestBench(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     bench.run(self.db, trials, 1)
             infer.assert_called_once_with(resolve('code'), 'jsonl-aggregator')
+
+    def test_exact_controls(self):
+        for name, fixture in task.FIXTURES.items():
+            task.controls(name)
+            self.assertTrue(task.grade(json.dumps(fixture['expected']).encode(), name))
+            self.assertFalse(task.grade(b'[true]', name))
+            self.assertFalse(task.grade(b'```json\\n[]\\n```', name))
+            with self.assertRaises(ValueError):
+                list(bench.plan(self.profiles, 1, name))
+
+    def test_circuit_breaker(self):
+        first, second = self.queue[:2]
+        with patch('bench.infer', side_effect=RuntimeError('incomplete response (quota_or_limit); review')) as infer:
+            with self.assertRaises(RuntimeError):
+                bench.run(self.db, [first], 1)
+            with self.assertRaisesRegex(RuntimeError, 'blocked by'):
+                bench.run(self.db, [second], 1)
+            self.assertEqual(infer.call_count, 1)
+            bench.acknowledge(self.db, first[0])
+            bench.run(self.db, [first], 1)
+            self.assertEqual(infer.call_count, 1)
+            self.assertEqual(bench.report(self.db)[0]['metrics']['failure'], 'quota_or_limit')
+            with self.assertRaises(ValueError):
+                bench.acknowledge(self.db, first[0])
+        self.assertEqual(bench.error_category('model not supported by this account'), 'unsupported_model')
+        self.assertEqual(bench.error_category('HTTP 429'), 'quota_or_limit')
 
     def test_event_stream(self):
         profile = resolve('code')

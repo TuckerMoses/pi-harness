@@ -25,7 +25,7 @@ def cli():
     compare = parser.add_mutually_exclusive_group()
     compare.add_argument('--against', help='second model')
     compare.add_argument('--add-package', help='second profile has one additional package')
-    parser.add_argument('--task', choices=sorted(task.TASKS), default=task.DEFAULT)
+    parser.add_argument('--task', choices=sorted(task.TASKS))
     parser.add_argument('--repeats', default=1, type=int)
     parser.add_argument('--execute', type=int, metavar='REQUESTS', help='explicit live one-shot batch, 1–4')
     parser.add_argument('--team', action='store_true', help='opt-in read-only planning team (lead only)')
@@ -34,6 +34,13 @@ def cli():
     args = parser.parse_args()
     if args.execute is not None and args.entry != 'compare':
         parser.error('--execute is for compare only')
+    if args.entry == 'acknowledge':
+        if len(args.request) != 1:
+            parser.error('acknowledge requires a reviewed trial ID')
+        with bench.exclusive(), closing(bench.ledger()) as db:
+            bench.acknowledge(db, args.request[0])
+        print('marked reviewed; not retried')
+        return
     if args.entry == 'report':
         with closing(bench.ledger()) as db:
             print(json.dumps(bench.report(db), indent=2))
@@ -58,13 +65,20 @@ def cli():
         if args.against or args.add_package:
             packages = args.package + ([args.add_package] if args.add_package else [])
             profiles.append(resolve(role, args.against or args.model, packages, args.effort))
+        names = [name for name in task.TASKS if task.role(name) == profiles[0]['role']]
+        if args.task is not None:
+            if args.task not in names:
+                parser.error('task requires ' + task.role(args.task))
+            names = [args.task]
         if args.execute is None:
-            print(json.dumps(profiles, indent=2))
+            print(json.dumps(dict(profiles=profiles, tasks=names, repeats=args.repeats,
+                                  adapter='one-shot, no tools'), indent=2))
             return
-        if any(p['role'] != 'engineer' or any(PROFILES['packages'][k]['kind'] != 'prompt'
-               for k in p['packages']) for p in profiles):
-            parser.error('live adapter currently supports only Engineer, without tools, with optional prompt packages')
-        bench.run_trials(bench.plan(profiles, args.repeats, args.task), args.execute)
+        if not names or any(PROFILES['packages'][k]['kind'] != 'prompt' for p in profiles for k in p['packages']):
+            parser.error('no qualified live adapter for this role/package combination')
+        trials = (trial for i, name in enumerate(names)
+                  for trial in bench.plan(profiles if i % 2 == 0 else profiles[::-1], args.repeats, name))
+        bench.run_trials(trials, args.execute)
         return
     if args.against or args.add_package:
         parser.error('use compare ROLE to plan a pair')

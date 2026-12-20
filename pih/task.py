@@ -1,4 +1,5 @@
 """Run the pinned TBLite JSONL task without a mutable Docker image or test installer."""
+import json
 from pathlib import Path
 import resource
 import subprocess
@@ -6,9 +7,23 @@ from tempfile import TemporaryDirectory
 
 from profiles import RUNTIME
 
-TASKS = RUNTIME['tasks']
+FIXTURES = json.loads(Path(RUNTIME['qualification']).read_text())
+TASKS = {**RUNTIME['tasks'], **{key: {'role': item['role'], 'revision': RUNTIME['qualification'].split('/')[-1]}
+                               for key, item in FIXTURES.items()}}
 OUTPUTS = {'jsonl-aggregator': 'aggregates.json', 'monorepo-changelog-cli': 'changelog_gen.py'}
 DEFAULT = 'jsonl-aggregator'
+
+
+def role(name):
+    return TASKS[name].get('role', 'engineer')
+
+
+def matches(answer, name):
+    # Compare JSON with exact types (in particular, True is not an integer).
+    try:
+        return json.dumps(json.loads(answer)) == json.dumps(FIXTURES[name]['expected'])
+    except (ValueError, RecursionError):
+        return False
 
 
 def isolate(paths):
@@ -29,6 +44,8 @@ def limits():
 
 
 def compute(program, name=DEFAULT):
+    if name in FIXTURES:
+        return program
     # No writable host mounts. Only return the bounded result file; nothing
     # created by the program (plugins, symlinks, etc.) reaches the grader.
     args = isolate(RUNTIME['paths']) + ['--size', '33554432', '--tmpfs', '/app', '--chdir', '/app']
@@ -47,6 +64,8 @@ def compute(program, name=DEFAULT):
 
 
 def grade(output, name=DEFAULT):
+    if name in FIXTURES:
+        return matches(output, name)
     with TemporaryDirectory() as tmp:
         args = isolate(RUNTIME['verifierPaths']) + ['--dir', '/app', '--chdir', '/app',
                 '--setenv', 'PATH', RUNTIME['tools'] + ':' + RUNTIME['git'],
@@ -64,6 +83,11 @@ def grade(output, name=DEFAULT):
 
 
 def controls(name):
+    if name in FIXTURES:
+        positive = json.dumps(FIXTURES[name]['expected']).encode()
+        if not grade(positive, name) or grade(b'null', name) or grade(b'not json', name):
+            raise RuntimeError(f'{name}: failed exact scoring controls')
+        return f'{name}: exact scoring controls passed'
     if grade(compute(b':', name), name) or grade(b'{}', name):
         raise RuntimeError(f'{name}: negative control passed: quarantine task')
     if not grade(compute(Path(TASKS[name]['oracle']).read_bytes(), name), name):
@@ -72,6 +96,8 @@ def controls(name):
 
 
 def prompt(name):
+    if name in FIXTURES:
+        return FIXTURES[name]['prompt']
     spec = TASKS[name]
     hint = ''
     if 'inputs' in spec:

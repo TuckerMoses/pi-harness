@@ -1,0 +1,32 @@
+{
+  "trace-files": {
+    "role": "scout",
+    "prompt": "This is a complete synthetic repository snapshot. From the public read handler, trace only the live call path to persistent storage. Return a JSON array of filenames in execution order. No prose.\n\napp.py:\nfrom ledger import fetch as fetch_version\nfrom old import fetch\ndef read(key): return fetch_version(key)\ndef archived(key): return fetch(key)\n\nold.py:\nfrom cache import get\ndef fetch(key): return get(key)\n\ncache.py:\ndef get(key): return None\n\nledger.py:\nfrom store import lookup\ndef fetch(key): return lookup(key.lower())\n\nstore.py:\nfrom records import load\ndef lookup(key): return load(key, current=True)\n\nrecords.py:\ndef load(key, current): return db.read(key, current)\n",
+    "expected": ["app.py", "ledger.py", "store.py", "records.py"]
+  },
+  "trace-no-path": {
+    "role": "scout",
+    "prompt": "Treat the provided synthetic snapshot as complete. List the filenames on the call path from preview to a persistent write, in order. Return only a JSON array. Return [] if that path does not exist.\n\nui.py:\nfrom orders import submit\ndef preview(order): return submit(order, preview=True)\ndef save(order): return submit(order, preview=False)\n\norders.py:\nfrom store import save\ndef submit(order, preview):\n    if preview: return format(order)\n    return save(order)\n\nstore.py:\ndef save(order): return db.write(order)",
+    "expected": []
+  },
+  "review-boundary": {
+    "role": "reviewer",
+    "prompt": "Review this Python change against the requirement: reservations are half-open intervals of integer hours [start,end). Zero hours is a valid duration; negative durations raise ValueError. Return only a JSON array of defective new line numbers, or [] if correct. Do not flag style.\n1 def hours(start, end):\n2     if end < start:\n3         raise ValueError('negative')\n4     return end - start + 1",
+    "expected": [4]
+  },
+  "review-clean": {
+    "role": "reviewer",
+    "prompt": "Review this Python change against the requirement: take integer counts and return the sum of the positive values, including duplicates. The empty input sums to zero. Return only a JSON array of defective new line numbers, or [] if correct. Do not flag style.\n1 def tally(counts):\n2     total = 0\n3     for value in counts:\n4         if value <= 0: continue\n5         total += value\n6     return total",
+    "expected": []
+  },
+  "schedule-dependencies": {
+    "role": "orchestrator",
+    "prompt": "Schedule a synthetic release with at most two simultaneous agents. Each task takes one interval. X must run after both D and B. D depends on A. B and C have no prerequisites. A depends on C. Y depends on X and B. For a reproducible dispatch order, schedule all ready tasks up to the limit each interval, breaking ties alphabetically. Return only JSON: an array of intervals, each an array of task IDs in dispatch order.",
+    "expected": [["B", "C"], ["A"], ["D"], ["X"], ["Y"]]
+  },
+  "contract-selection": {
+    "role": "architect",
+    "prompt": "Evaluate these options for a synthetic checkout. Requirements: accept writes while offline, never charge twice when resuming a submitted order after a crash, no permanent storage of card data. Assume the payments provider honors a stable idempotency key for the full replay period and durable tokens remain usable. A: volatile queue with per-attempt keys. B: durable outbox storing a payment token and immutable order key, use that key for every attempt until confirmed. C: reject all offline writes. D: persist card details and use a fresh key on retry. Return only a JSON array of all qualifying option letters in alphabetical order.",
+    "expected": ["B"]
+  }
+}

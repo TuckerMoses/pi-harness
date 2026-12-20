@@ -9,6 +9,7 @@ let
   pytest = pkgs.python313.withPackages (p: [ p.pytest ]);
   cfg = pkgs.writeText "pi-harness-runtime.json" (builtins.toJSON {
     inherit tasks team;
+    qualification = ../benchmarks/qualification.json;
     git = "${pkgs.gitMinimal}/bin";
     pi = "${pi}/bin/pi";
     shell = "${pkgs.bash}/bin/bash";

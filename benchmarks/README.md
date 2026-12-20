@@ -21,6 +21,19 @@ The second JSONL batch skipped the completed first claim. No Claude trial. Both 
 - Pyright via `pi-lsp` resolved a real reference across two Python files. Builtin codemode executed a script. Pinned Modern Web Guidance returned local search and retrieval results. Permission System rejected a denied read, allowed a permitted command and declined an ask without a UI. These are functional controls, not proof of containment.
 - Intercom 0.19.0's broker/client delivered messages both ways, excluded another job from the roster and delivery by ID, rejected an ambiguous name, and queued a message for a disconnected target. Require live receipts; `delivered` alone includes queued mail. Scope is routing, not OS security. No live Herdr or owner session involved.
 
+### Model access and role checks
+
+**RUN** Synthetic `qualification.json` exact-output controls with real Pi OAuth, no tools. Mini was listed but neither Scout attempt completed; the second returned an unsupported-model error. No reliable consumption for those two requests. Luna was selected explicitly and now replaces Mini. Model catalog presence is not evidence of account access.
+
+| Role | Model / requested effort | Controls | Result | Reported tokens |
+| --- | --- | --- | --- | ---: |
+| Scout | Luna / low | reachable and unreachable paths | 2/2 | 1,307 |
+| Reviewer | Sol / high | defective and clean snippets | 2/2 | 1,237 |
+| Lead | Astra / high | dependency ordering | 1/1 | 669 |
+| Architect | Astra / high | contract selection | 1/1 | 659 |
+
+These check formatting and basic role suitability, not actual project performance or multi-agent coordination. No retries counted as successes. There is no evidence here for cross-model relative quality.
+
 ### Context screening
 
 **RUN** `test_search_payload` compared four ways to find a known term in 500 markdown records. Every path returned the same marker. Cumulative JSON request bytes, including tool declarations and replayed history, using a scripted endpoint (not inference or billing):

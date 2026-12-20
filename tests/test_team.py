@@ -10,7 +10,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 
 from delegation import Probe
-from profiles import RUNTIME, command, team_profile, team_environment
+from profiles import RUNTIME, command, resolve, team_profile, team_environment
 
 
 class Plan(Probe):
@@ -54,7 +54,7 @@ class TestTeam(unittest.TestCase):
                 for p in [agent/key, *(agent/key).rglob('*')]:
                     p.chmod(0o700 if p.is_dir() else 0o600)
             scout = agent/'agents/scout.md'
-            scout.write_text(scout.read_text().replace('openai/gpt-5.4-mini', 'fixture/scout'))
+            scout.write_text(scout.read_text().replace(resolve('scout')['model'], 'fixture/scout'))
             if approved:
                 # Simulate an operator pre-approving only this controlled fixture.
                 config = agent/'extensions/pi-permission-system/config.json'
