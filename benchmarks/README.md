@@ -48,6 +48,12 @@ pih crosscheck dd66eb94b0f8494ce435 6cbf7be3b8ee3dee98ad 95a3cf3f9a6a8f27088b
 
 IDs are local; use `pih report` to select runs. The grader requalifies the tests, runs each candidate in disposable sandboxes and reports both outcomes. Same base model in different roles is context separation, not independent model diversity. Tests and candidates run together in the sandbox, so this is useful for regression evidence, not adversarial scoring.
 
+### Research and evidence isolation
+
+**RUN** `pi-web-access` 0.49.0 ran in a Nix check with a local mock SearXNG provider, a one-entry search allowlist, retrieval-only mode and only `web_search` exposed alongside inspection tools. The normal query reached the mock once; requests for Exa and OpenAI did not produce another mock request. This is not proof of general network isolation: the search allowlist doesn't govern page fetches. Keep it out of production until a transport policy is in place.
+
+**RUN** `pih check evidence` used Pi's native MCP and the pinned filesystem server in its own bubblewrap network and mount namespaces. Pi's three scripted requests exposed exactly `list_directory` and `read_text_file` for that server. The marker appeared only after the read; the agent instruction canary remained absent. This is a read-only test of a synthetic snapshot, not a browser result or containment of interactive Pi itself.
+
 ### Context screening
 
 **RUN** `test_search_payload` compared four ways to find a known term in 500 markdown records. Every path returned the same marker. Cumulative JSON request bytes, including tool declarations and replayed history, using a scripted endpoint (not inference or billing):

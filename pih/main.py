@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 import bench
 import delegation
+import evidence
 import pair
 import task
 from profiles import PROFILES, RUNTIME, command, resolve, route, subscription, team_profile, team_environment
@@ -70,6 +71,9 @@ def cli():
             print(f"{name:15} {p['model']:35} {p['effort']}")
         return
     if args.entry == 'check':
+        print(evidence.check(), flush=True)
+        if args.request == ['evidence']:
+            return
         for name in sorted(task.TASKS):
             print(task.controls(name), flush=True)
         for key in ['nicobailon', 'tintinweb']:

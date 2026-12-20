@@ -13,6 +13,7 @@
   "packages": {
     "nicobailon": {"roles": ["orchestrator"], "kind": "delegation", "tools": ["subagent", "subagents_enable", "subagent_supervisor", "bg_wait"]},
     "tintinweb": {"roles": ["orchestrator"], "kind": "delegation", "tools": ["Agent", "get_subagent_result", "steer_subagent"]},
+    "web": {"roles": ["researcher"], "kind": "lab", "tools": ["web_search"]},
     "context": {"roles": ["scout", "engineer", "researcher", "tester"], "kind": "lab", "tools": ["ctx_index", "ctx_search"]},
     "billion": {"roles": ["orchestrator", "general", "architect", "engineer", "frontend"], "kind": "lab"},
     "permissions": {"roles": ["general", "orchestrator", "scout", "architect", "engineer", "frontend", "reviewer", "tester", "researcher"], "kind": "extension"},

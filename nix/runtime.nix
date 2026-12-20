@@ -19,6 +19,8 @@ let
     paths = closure tools;
     verifierPython = "${pytest}/bin/python3";
     verifierPaths = closure (tools ++ [ pytest pkgs.gitMinimal ]);
+    evidenceServer = "${pkgs.mcp-server-filesystem}/bin/mcp-server-filesystem";
+    evidencePaths = closure [ pkgs.mcp-server-filesystem ];
     extensions = {
       permissions = "${extensions.permissions}/src/index.ts";
       guidance = "${extensions.guidance}/skills/modern-web-guidance/SKILL.md";

@@ -68,6 +68,16 @@ in {
     lockHash = "sha256-w1l8V2l6o5+mbDLdOjTSNf25cvhPSJidCz6Vn/89hK4=";
     npmDepsHash = "sha256-0X/28IERytEUP/KUKPJKjkAgMjH/uEYDSFxb2mnzp/E=";
   };
+  web = npm {
+    pname = "pi-web-access";
+    version = "0.49.0";
+    url = "https://registry.npmjs.org/pi-web-access/-/pi-web-access-0.49.0.tgz";
+    hash = "sha512-MiE3NO5Rx/b9waOtHjKyutQH39aPVHnS6i5aR1qx38mKu4XiTGrGO3Ohq24eGMntwFCY2/qNsgsJtc5wNG/5Gw==";
+    repo = "nicobailon/pi-web-access";
+    rev = "33ee3567650038168ddca0ecaa42e8177eaec29a";
+    lockHash = "sha256-VERFbo/8dAz8SqiIuv+fYldLBks77WS/aXImy+gLRa0=";
+    npmDepsHash = "sha256-MTytVxis7Lsm56o1xybhzy9rF6Scu9Xln4KtQ57cLJg=";
+  };
   lsp = npm {
     pname = "pi-lsp";
     version = "0.1.9";

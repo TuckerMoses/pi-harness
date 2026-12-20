@@ -13,6 +13,14 @@ from profiles import command, resolve, RUNTIME
 
 
 class ToolProbe(Probe):
+    def do_GET(self):
+        self.server.searches.append(self.path)
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps({'results': [{'url': 'https://example.org/evidence',
+            'title': 'LOCAL_SEARCH_MARKER', 'content': 'Evidence from the isolated fixture.'}]}).encode())
+
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.server.history.append(req)
@@ -25,6 +33,7 @@ class TestPackages(unittest.TestCase):
     def invoke(self, role, package, tool=None):
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), ToolProbe) as endpoint:
             endpoint.history = []
+            self.searches = endpoint.searches = []
             endpoint.calls = tool if isinstance(tool, list) else ([tool] if tool else [])
             agent = Path(tmp, '.pi/agent')
             agent.mkdir(parents=True)
@@ -52,6 +61,13 @@ class TestPackages(unittest.TestCase):
             packages = [package] if package else []
             cmd = command(resolve(role, 'fixture/test', packages, 'off'))
             env = dict(HOME=tmp, PATH=os.environ['PATH'], PI_OFFLINE='1', PI_CODING_AGENT_DIR=str(agent))
+            if package == 'web':
+                env['PI_WEB_ACCESS_RETRIEVAL_ONLY'] = '1'
+                (agent / 'web-search.json').write_text(json.dumps({
+                    'searxngBaseUrl': f'http://127.0.0.1:{endpoint.server_port}',
+                    'webSearch': {'allowedProviders': ['searxng']},
+                    'fetch': {'allowedModes': ['raw'], 'defaultMode': 'raw'},
+                }))
             if package == 'context':
                 env['CONTEXT_MODE_DATA_DIR'] = str(Path(tmp, 'context-db'))
             if package == 'billion':
@@ -77,6 +93,19 @@ class TestPackages(unittest.TestCase):
             self.scenario_bytes = sum(len(json.dumps(r).encode()) for r in endpoint.history)
             self.stderr = proc.stderr
             return str(endpoint.history[-1]['messages'])
+
+    def test_web_provider(self):
+        result = self.invoke('research', 'web', [
+            ('web_search', {'query': 'coriander', 'workflow': 'none'}),
+            ('web_search', {'query': 'should_not_leave', 'provider': 'exa'}),
+            ('web_search', {'query': 'no_model', 'provider': 'openai'}),
+        ])
+        self.assertTrue('LOCAL_SEARCH_MARKER' in result, result[-900:])
+        self.assertEqual(len(self.searches), 1, self.searches)
+        self.assertIn('coriander', self.searches[0])
+        self.assertRegex(result[-1200:].lower(), r'allowedproviders|not allowed|retrieval.only')
+        with self.assertRaises(ValueError):
+            command(resolve('research', packages=['web']))
 
     def test_search_payload(self):
         # Measure serialized request bytes, NOT token counts or task quality.

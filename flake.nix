@@ -19,6 +19,7 @@
         mkdir -p "$HOME"
         export PIH_RUNTIME=${pih.runtime}
         export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver
+        export TEST_WEB=${extensions.web}/dist/index.js
         export TEST_INTERCOM=${extensions.intercom}/index.ts
         export TEST_CONTEXT=${extensions.context}/pi/index.js
         export TEST_BILLION=${extensions.billion}/dist/agent/billion-context.js
