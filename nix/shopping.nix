@@ -1,4 +1,4 @@
-{ pkgs, pih, navigate ? false }:
+{ pkgs, bench, navigate ? false }:
 let
   inherit (pkgs) lib;
   tasks = pkgs.fetchurl {
@@ -32,7 +32,7 @@ in pkgs.writeShellApplication {
   text = ''
     export SHOP_DRIVER=${driver}
     ${if navigate then ''
-      export PIH_RUNTIME=${pih.runtime} JOURNEY_LIB=${../pih} SHOP_LAB=${../benchmarks/shopping.py}
+      export PI_HARNESS_RUNTIME=${bench.runtime} JOURNEY_LIB=${../lib} SHOP_LAB=${../benchmarks/shopping.py}
       exec ${pkgs.python3}/bin/python3 -I -B ${../benchmarks/journey.py} "$@"
     '' else ''
       exec ${pkgs.python3}/bin/python3 -I -B ${../benchmarks/shopping.py} "$@"

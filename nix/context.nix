@@ -1,4 +1,4 @@
-{ pkgs, pi, extensions, pih }:
+{ pkgs, pi, extensions, bench }:
 let
   rev = "6ab2d5e818ab60863d53676f159491edee03687e";
   src = pkgs.fetchurl {
@@ -17,7 +17,7 @@ let
   '';
   python = pkgs.python3.withPackages (p: [ p.pydantic p.pydantic-settings p.tiktoken ]);
 in pkgs.writeShellScriptBin "context-lab" ''
-  export PIH_RUNTIME=${pih.runtime} PYTHONPATH=${../pih}:${cb}/src TIKTOKEN_CACHE_DIR=${cb}/encoding
+  export PI_HARNESS_RUNTIME=${bench.runtime} PYTHONPATH=${../lib}:${cb}/src TIKTOKEN_CACHE_DIR=${cb}/encoding
   export CB_REV=${rev} TODO_SOURCE=${../extensions/todo-compact.ts}
   export LIVE_COMPACT=${extensions.live-compact}/src/extension.js BILLION=${extensions.billion}/dist/agent/billion-context.js
   if [ "''${1:-}" = --general ] || [ "''${1:-}" = --baseline ]; then

@@ -27,7 +27,7 @@ Output: `reference.json` and three PNGs per arm (product, confirmation, reloaded
 ## Blind User replay
 
 ```bash
-pih compare user --replay "$lab/evidence" --against sol    # preview only
+pi-bench compare user --replay "$lab/evidence" --against sol    # preview only
 # Add --execute 1 for one subscription request. Each new case sends three screenshots.
 ```
 
@@ -45,7 +45,7 @@ nix run .#shopping-journey -- --state "$lab/state" --reference "$lab/evidence" -
 nix run .#shopping-journey -- --state "$lab/state" --reference "$lab/evidence" --arm mutant --model sol --verify-result
 ```
 
-The control intentionally declares success on the banner. It must pass on the clean arm and produce a false success on the mutant. Add `--execute 1` **instead of** `--control` to run one subscription episode, **up to eight model calls**, with a 140-second interaction deadline. Rebuilding the package or changing the reference screenshots can change trial IDs. `pih report` includes these results. Compare both arms; never pool them with passive replays. Low effort is fixed across models.
+The control intentionally declares success on the banner. It must pass on the clean arm and produce a false success on the mutant. Add `--execute 1` **instead of** `--control` to run one subscription episode, **up to eight model calls**, with a 140-second interaction deadline. Rebuilding the package or changing the reference screenshots can change trial IDs. `pi-bench report` includes these results. Compare both arms; never pool them with passive replays. Low effort is fixed across models.
 
 A correct clean attempt needs the correct product added once and matching persisted contents. On the mutant, the agent must make the correct request, encounter the success notice and empty-cart page, and report failure. Missing the product, guessing failure or exhausting the action budget is **not** detection. The observer measures rendered elements, not gaze; it does not validate every word in the answer. An empty cart visible only in a flyout would require separate adjudication. Review the evidence before attributing errors.
 

@@ -9,33 +9,31 @@
       pi = unstable.legacyPackages.${system}.pi-coding-agent;
       extensions = import ./nix/extensions.nix { inherit pkgs; };
       bridge = import ./nix/bridge.nix { inherit pkgs pi; };
-      team = import ./nix/team.nix { inherit pkgs extensions; };
-      project = import ./nix/team.nix { inherit pkgs extensions; project = true; };
+      project = import ./nix/policy.nix { inherit pkgs extensions; };
       preview = pkgs.lib.genAttrs [ "user" "frontend" ] (profile: import ./nix/browser.nix {
         inherit pkgs pi profile; preview = true;
       });
-      runtime = { inherit pkgs pi extensions bridge team project;
+      runtime = { inherit pkgs pi extensions bridge project;
         herdrSource = unstable.legacyPackages.${system}.herdr.src;
       };
-      pih = import ./nix/runtime.nix runtime;
-      native = import ./nix/native.nix { inherit pkgs extensions; runtime = pih.runtime; };
-      native-fable = import ./nix/native.nix { inherit pkgs extensions bridge; runtime = pih.runtime; };
-      pih-work = import ./nix/runtime.nix (runtime // { inherit preview; });
+      bench = import ./nix/runtime.nix runtime;
+      native = import ./nix/native.nix { inherit pkgs extensions; runtime = bench.nativeRuntime; };
+      native-fable = import ./nix/native.nix { inherit pkgs extensions bridge; runtime = bench.nativeRuntime; };
       baseline = { capture = true; recovery = true; };
-      baselineProject = import ./nix/team.nix (baseline // { inherit pkgs extensions; project = true; });
+      baselineProject = import ./nix/policy.nix (baseline // { inherit pkgs extensions; });
       baselineRuntime = import ./nix/runtime.nix (runtime // { project = baselineProject; });
-      nativeBaseline = import ./nix/native.nix (baseline // { inherit pkgs extensions; runtime = baselineRuntime.runtime; });
+      nativeBaseline = import ./nix/native.nix (baseline // { inherit pkgs extensions; runtime = baselineRuntime.nativeRuntime; });
     in {
       homeManagerModules.default = import ./nix/home.nix { inherit runtime preview; };
       checks.${system} = {
         harness = pkgs.runCommand "pi-harness-check" {} ''
-        export HOME="$TMPDIR/home" PYTHONPATH=${./pih}
+        export HOME="$TMPDIR/home" PYTHONPATH=${./lib}
         mkdir -p "$HOME"
-        export PIH_RUNTIME=${pih.runtime} TEST_NATIVE=${native} TEST_LOW=${./extensions/low-verbosity.ts}
+        export PI_HARNESS_RUNTIME=${bench.runtime} TEST_BENCH=${bench}/bin/pi-bench TEST_NATIVE=${native} TEST_LOW=${./extensions/low-verbosity.ts}
         export TEST_FABLE_NATIVE=${native-fable}
         export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.btw-pi}/extensions/btw.ts
-        export JOURNEY_LIB=${./pih} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
+        export JOURNEY_LIB=${./lib} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
         export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver
         export TEST_WEB=${extensions.web}/dist/index.js
         export TEST_INTERCOM=${extensions.intercom}/index.ts
@@ -53,21 +51,23 @@
       '';
       };
       packages.${system} = extensions // {
-        inherit pi bridge pih pih-work team project native native-fable;
+        inherit pi bridge native native-fable;
+        pi-bench = bench;
+        pi-bench-browser = import ./nix/runtime.nix (runtime // { inherit preview; });
         native-herdr = let
-          paneProject = import ./nix/team.nix { inherit pkgs extensions; project = true; panes = true; };
+          paneProject = import ./nix/policy.nix { inherit pkgs extensions; panes = true; };
           paneRuntime = import ./nix/runtime.nix (runtime // { project = paneProject; });
-        in import ./nix/native.nix { inherit pkgs extensions; panes = true; runtime = paneRuntime.runtime; };
+        in import ./nix/native.nix { inherit pkgs extensions; panes = true; runtime = paneRuntime.nativeRuntime; };
         browser-preview-user = preview.user;
         browser-preview-frontend = preview.frontend;
-        context-lab = import ./nix/context.nix { inherit pkgs pi extensions pih; };
-        shopping-reference = import ./nix/shopping.nix { inherit pkgs pih; };
-        shopping-journey = import ./nix/shopping.nix { inherit pkgs pih; navigate = true; };
+        context-lab = import ./nix/context.nix { inherit pkgs pi extensions bench; };
+        shopping-reference = import ./nix/shopping.nix { inherit pkgs bench; };
+        shopping-journey = import ./nix/shopping.nix { inherit pkgs bench; navigate = true; };
         browser-user = import ./nix/browser.nix { inherit pkgs pi; profile = "user"; };
         browser-frontend = import ./nix/browser.nix { inherit pkgs pi; profile = "frontend"; };
         browser-smoke = import ./nix/browser.nix { inherit pkgs pi; };
         browser-control = import ./nix/browser.nix { inherit pkgs pi; control = true; };
-        default = pih;
+        default = native;
       };
     };
 }

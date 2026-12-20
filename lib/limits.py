@@ -108,7 +108,7 @@ async def codex():
             raise RuntimeError('Codex account limits unavailable')
         try:
             async with asyncio.timeout(15):
-                await request(1, 'initialize', {'clientInfo': {'name': 'pih', 'title': 'Pi harness', 'version': '0.1.0'}})
+                await request(1, 'initialize', {'clientInfo': {'name': 'pi-bench', 'title': 'Pi benchmark runner', 'version': '0.1.0'}})
                 proc.stdin.write(b'{"method":"initialized"}\n')
                 return codex_windows(await request(2, 'account/rateLimits/read', {}))
         finally:

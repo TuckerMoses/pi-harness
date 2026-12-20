@@ -134,10 +134,10 @@ def attempt(lab, arm, profile, db, revision):
         if profile:
             spec = dict(profile=profile, repetition=0, revision=revision, task='shopping-431-' + arm,
                         protocol='guest-coordinates-verify' if profile['prompt'].endswith(VERIFY) else 'guest-coordinates',
-                        implementation=__file__, runtime=os.environ['PIH_RUNTIME'])
+                        implementation=__file__, runtime=os.environ['PI_HARNESS_RUNTIME'])
             key = bench.trial_key(spec)
             if db.execute('SELECT 1 FROM trials WHERE id=?', (key,)).fetchone():
-                raise ValueError('already attempted; see pih report')
+                raise ValueError('already attempted; see pi-bench report')
             bench.check_breaker(db, profile['model'])
             profiles.subscription(profile, tmp, env)
         with lab.driver(arm) as args:

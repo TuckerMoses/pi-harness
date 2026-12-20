@@ -55,8 +55,8 @@ def stage(home, port, approved=False, baseline=False, fable=False):
     runtime = home / 'runtime.json'
     runtime.write_text(json.dumps(dict(RUNTIME, project=str(policy))))
     script = home / 'lookup'
-    script.write_text(code.replace(next(line for line in code.splitlines() if line.startswith('export PIH_RUNTIME=')),
-                                   f'export PIH_RUNTIME={runtime}').replace(str(orig), str(home / 'lookup.py')))
+    script.write_text(code.replace(next(line for line in code.splitlines() if line.startswith('export PI_HARNESS_RUNTIME=')),
+                                   f'export PI_HARNESS_RUNTIME={runtime}').replace(str(orig), str(home / 'lookup.py')))
     script.chmod(0o700)
     (home / 'lookup.py').write_text(f'import sys; sys.path.insert(0, {str(orig.parent)!r})\n' +
                                     orig.read_text().replace("'models.json', ", ''))

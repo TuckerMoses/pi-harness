@@ -3,7 +3,6 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -12,15 +11,15 @@ import unittest
 from unittest.mock import patch
 
 from delegation import Probe
-from profiles import PROFILES, RUNTIME, command, resolve
+from profiles import PROFILES, RUNTIME, resolve
 import project
-import sessions
+from test_native import stage
 
 
 class Delivery(Probe):
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        role = req['model']
+        role = 'lead' if req['model'] == 'gpt-6.3-astra' else req['model']
         history = self.server.history.setdefault(role, [])
         history.append(req)
         step = len(history)
@@ -68,16 +67,8 @@ class Project(unittest.TestCase):
         with self.assertRaises(ValueError):
             project.profile('user')
 
-    def test_mode_and_directory(self):
+    def test_workspace(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
-            managed = project.profile('code')
-            file = sessions.directory(managed, False) / 'demo.jsonl'
-            file.write_text('fixture')
-            self.assertEqual(sessions.resume('auto', False, project_mode=True), (managed, file))
-            with patch.dict(RUNTIME, project='changed-policy'), self.assertRaises(ValueError):
-                sessions.resume('auto', False, project_mode=True)
-            with self.assertRaises(ValueError):
-                sessions.resume('auto', False)
             (Path(tmp) / '.pi/agent').mkdir(parents=True)
             with patch('project.Path.cwd', return_value=Path(tmp, 'workspace')):
                 project.clean_workspace()
@@ -87,40 +78,23 @@ class Project(unittest.TestCase):
 
     def exercise(self, approved):
         with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Delivery) as server:
-            agent = Path(tmp, '.local/share/pi-harness/project')
+            agent = stage(Path(tmp), server.server_port, approved=approved)
             work = Path(tmp, 'workspace')
             work.mkdir()
-            agent.mkdir(parents=True)
-            for path in Path(RUNTIME['project']).iterdir():
-                (agent / path.name).symlink_to(path)
+            env = dict(HOME=tmp, PATH=os.environ['PATH'], PI_OFFLINE='1')
             (agent / 'AGENTS.md').write_text('OPERATOR_POLICY')
-            with patch('project.Path.cwd', return_value=work):
-                env = project.environment(dict(HOME=tmp, PATH=os.environ['PATH']))
-            for key in ('agents', 'extensions'):
-                folder = agent / key
-                folder.unlink()
-                shutil.copytree(Path(RUNTIME['project'], key), folder)
-                for file in [folder, *folder.rglob('*')]:
-                    file.chmod(0o700 if file.is_dir() else 0o600)
-            if approved:
-                config = agent / 'extensions/pi-permission-system/config.json'
-                data = json.loads(config.read_text())
-                data['permission']['subagent'] = 'allow'  # simulated approval, only for these fixtures
-                config.write_text(json.dumps(data))
             roles = ['engineer', 'tester', 'frontend', 'reviewer']
             for role in roles:
                 path = agent / ('agents/' + role + '.md')
                 path.write_text(path.read_text().replace(resolve(role)['model'], 'fixture/' + role))
-            (agent / 'models.json').write_text(json.dumps({'providers': {'fixture': {
-                'api': 'openai-completions', 'apiKey': 'offline',
-                'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
-                'models': [{'id': name} for name in ['lead', *roles]],
-            }}}))
-            p = dict(project.profile('lead'), model='fixture/lead', effort='off')
+            models = agent / 'models.json'
+            data = json.loads(models.read_text())
+            data['providers']['fixture'] = dict(data['providers']['openai'], models=[{'id': name} for name in roles])
+            models.write_text(json.dumps(data))
             server.history, server.approved = {}, approved
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
-                proc = subprocess.run([*command(p), '--no-session', '--mode', 'json', '--', 'Implement parity.'],
+                proc = subprocess.run([RUNTIME['pi'], '--role', 'lead', '--mode', 'json', '--', 'Implement parity.'],
                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=75, cwd=work, env=env)
             finally:
                 server.shutdown()

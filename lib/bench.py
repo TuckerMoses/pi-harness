@@ -11,7 +11,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 import time
 
-from profiles import RUNTIME, PROFILES, command, subscription
+from access import check_breaker, clean_env, state
+from profiles import PROFILES, command, subscription
 import task
 import visual
 
@@ -38,7 +39,7 @@ def plan(profiles, repeats, name=task.DEFAULT, frames=None):
         for profile in profiles[::1 if i % 2 == 0 else -1]:
             spec = dict(profile=profile, repetition=i, task=name, protocol=protocol,
                         revision=visual.revision(frames) if frames is not None else task.TASKS[name]['revision'],
-                        runtime=os.environ['PIH_RUNTIME'],
+                        runtime=os.environ['PI_HARNESS_RUNTIME'],
                         implementation=str(Path(__file__).parent))
             yield trial_key(spec), spec
 
@@ -106,10 +107,6 @@ def one_shot_command(profile, tmp, prompt):
     return isolated_command(profile, tmp) + ['--mode', 'json', '--', prompt]
 
 
-def clean_env():
-    return dict(HOME=str(Path.home()), PATH=RUNTIME['tools'], PI_OFFLINE='1', LANG='C.UTF-8')
-
-
 def infer(profile, name, frames=None):
     if any(PROFILES['packages'][k]['kind'] != 'prompt' for k in profile['packages']):
         raise ValueError('this trial accepts prompt interventions only; no host-side extension tools')
@@ -135,12 +132,6 @@ def infer(profile, name, frames=None):
         raise RuntimeError(f'Pi failed ({category}); not retrying or changing provider')
     program, usage = extract(proc.stdout, profile['model'], name in task.OUTPUTS)
     return program, dict(seconds=elapsed, bytes=len(program), usage=usage)
-
-
-def state():
-    root = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'pi-harness'
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return root
 
 
 @contextmanager
@@ -243,17 +234,6 @@ def acknowledge(db, trial_id):
                              "AND status IN ('interrupted','running')", (trial_id,))
         if not changed.rowcount:
             raise ValueError('expected the ID of an unresolved claim')
-
-
-def check_breaker(db, model):
-    for key, raw, metrics in db.execute("SELECT id,spec,metrics FROM trials WHERE status IN ('running','interrupted')"):
-        failed = json.loads(raw)['profile']['model']
-        if failed.split('/')[0] != model.split('/')[0]:
-            continue
-        failure = (json.loads(metrics) if metrics else {}).get('failure')
-        if failed != model and failure == 'unsupported_model':
-            continue
-        raise RuntimeError(f'blocked by {key}: {failure or "unresolved request"}; review before continuing')
 
 
 def run(db, trials, budget, replay=None):

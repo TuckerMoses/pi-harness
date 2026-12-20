@@ -5,17 +5,17 @@ from pathlib import Path
 import sqlite3
 import sys
 
-import bench
+from access import check_breaker, state
 import project
 from profiles import PROFILES, RUNTIME, resolve, route
 
 
 def check_models(models):
-    path = bench.state() / 'trials.sqlite'
+    path = state() / 'trials.sqlite'
     if path.exists():
         with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
             for model in models:
-                bench.check_breaker(db, model)
+                check_breaker(db, model)
 
 
 def select(request):

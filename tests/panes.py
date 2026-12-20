@@ -41,7 +41,7 @@ if __name__ == '__main__':
     os.environ['TEST_NATIVE'] = str(package)
     os.environ['TEST_LOW'] = str(low)
     lookup = (package / 'index.ts').read_text().split("execFileSync('")[1].split("'")[0]
-    os.environ['PIH_RUNTIME'] = Path(lookup).read_text().split('export PIH_RUNTIME=')[1].splitlines()[0]
+    os.environ['PI_HARNESS_RUNTIME'] = Path(lookup).read_text().split('export PI_HARNESS_RUNTIME=')[1].splitlines()[0]
     sys.path.insert(0, str(src))
     from test_native import RUNTIME, Probe, stage
     release = threading.Event()

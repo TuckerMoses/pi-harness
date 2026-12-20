@@ -2,22 +2,25 @@
 import os
 import sys
 
-import fable
+from access import environment, preflight
 from native import check_models
+from profiles import PROFILES
+
+FABLE = PROFILES['models']['fable']
 
 
 def launch(args):
     # Only the SDK's Pi-backed MCP tools, never Claude Code's host tools or
     # settings sources. Keep its session and stdio protocol intact across turns.
-    for flag in ('--model=' + fable.MODEL, '--tools=', '--setting-sources='):
+    for flag in ('--model=' + FABLE.split('/')[1], '--tools=', '--setting-sources='):
         key = flag.split('=')[0]
         if [arg for arg in args if arg.split('=')[0] == key] != [flag]:
             raise ValueError('unexpected bridge arguments')
     if '--strict-mcp-config' not in args or any(arg.startswith('--fallback-model') for arg in args):
         raise ValueError('unexpected bridge policy')
-    check_models(['claude-bridge/' + fable.MODEL])
-    binary, _ = fable.preflight()
-    env = fable.environment()
+    check_models([FABLE])
+    binary, _ = preflight()
+    env = environment()
     for key in ('CLAUDE_CODE_ELEGANT_MEADOW', 'CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS',
                 'CLAUDE_CODE_SILENT_TURN_REMINDER', 'CLAUDE_CODE_TOTAL_TOKENS_REMINDER',
                 'CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH'):

@@ -1,10 +1,17 @@
 { pkgs, extensions, runtime, panes ? false, recovery ? false, capture ? false, bridge ? null }:
 let
+  # Only ship the policy library, not the benchmark runner or task fixtures.
+  src = pkgs.lib.fileset.toSource {
+    root = ../lib;
+    fileset = pkgs.lib.fileset.unions ([
+      ../lib/native.py ../lib/profiles.py ../lib/profiles.json ../lib/project.py ../lib/access.py
+    ] ++ pkgs.lib.optional (bridge != null) ../lib/native_fable.py);
+  };
   context = pkgs.lib.optionalAttrs recovery { recovery = ../extensions/recovery.ts; }
     // pkgs.lib.optionalAttrs capture { capture = ../extensions/capture.ts; };
   claude = pkgs.writeShellScript "pi-fable-child" ''
-    export PIH_RUNTIME=${runtime}
-    exec ${pkgs.python3}/bin/python3 -EB ${../pih}/native_fable.py "$@"
+    export PI_HARNESS_RUNTIME=${runtime}
+    exec ${pkgs.python3}/bin/python3 -EB ${src}/native_fable.py "$@"
   '';
   # Separate from the stock calibration bridge. Pin executable, settings sources
   # and the same non-[1m] model used for calibration; never read mutable config.
@@ -20,8 +27,8 @@ let
       --replace-fail '{ "replay-user-messages": null }' '{ "replay-user-messages": null, "disable-slash-commands": null }'
   '';
   lookup = pkgs.writeShellScript "pi-role-lookup" ''
-    export PIH_RUNTIME=${runtime}
-    exec ${pkgs.python3}/bin/python3 -EB ${../pih}/native.py
+    export PI_HARNESS_RUNTIME=${runtime}
+    exec ${pkgs.python3}/bin/python3 -EB ${src}/native.py
   '';
 in pkgs.runCommand "pi-native-roles" {} ''
   mkdir "$out"

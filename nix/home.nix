@@ -10,30 +10,24 @@ let
   '';
   references = lib.mapAttrs (_: document) cfg.team.references;
   frontendDesign = if cfg.project.frontendDesign == null then null else document cfg.project.frontendDesign;
-  team = import ./team.nix { inherit pkgs extensions references; };
   panes = cfg.native.backend == "herdr";
   inherit (cfg.native) capture recovery;
-  project = import ./team.nix { inherit pkgs extensions references frontendDesign panes capture recovery; project = true; };
-  pih = import ./runtime.nix (runtime // { inherit team project frontendDesign; }
+  project = import ./policy.nix { inherit pkgs extensions references frontendDesign panes capture recovery; };
+  bench = import ./runtime.nix (runtime // { inherit project frontendDesign; }
     // lib.optionalAttrs cfg.browser.enable { inherit preview; });
   native = import ./native.nix {
     inherit pkgs extensions panes capture recovery;
-    runtime = pih.runtime;
+    runtime = bench.nativeRuntime;
     bridge = if cfg.native.fable then runtime.bridge else null;
   };
   referenceList = lib.optionalString (references != {}) (''
 
       Read these documents with the read tool when called for by the instructions above:
     '' + lib.concatStringsSep "\n" (lib.mapAttrsToList (key: file: "- ${key}: ${file}") references));
-  managed = name: source: let dir = ".local/share/pi-harness/${name}"; in {
-    "${dir}/AGENTS.md".text = cfg.team.instructions + referenceList;
-    "${dir}/settings.json".source = "${source}/settings.json";
-    "${dir}/agents".source = "${source}/agents";
-    "${dir}/extensions".source = "${source}/extensions";
-  };
 in {
   options.programs.pi-harness = {
-    enable = lib.mkEnableOption "the pih role launcher alongside Pi";
+    enable = lib.mkEnableOption "Pi harness configuration";
+    bench.enable = lib.mkEnableOption "the standalone pi-bench evaluation and reporting tool";
     usagePolicy = lib.mkOption {
       type = lib.types.nullOr (lib.types.submodule {
         options = lib.genAttrs [ "notify" "review" "pause" "ceiling" ]
@@ -53,9 +47,7 @@ in {
     };
     btw.enable = lib.mkEnableOption "auto-load /btw for isolated side questions on supported OpenAI subscription models";
     lowVerbosity = lib.mkEnableOption "concise replies without reducing reasoning effort";
-    team.enable = lib.mkEnableOption "an independent, read-only planning profile";
-    project.enable = lib.mkEnableOption "a separate trusted working profile with supervised writer delegation";
-    browser.enable = lib.mkEnableOption "isolated public static demo review with Chromium (x86_64 Linux)";
+    browser.enable = lib.mkEnableOption "pi-bench with isolated public static demo review in Chromium (x86_64 Linux)";
     team.references = lib.mkOption {
       type = lib.types.attrsOf lib.types.path;
       default = {};
@@ -66,14 +58,9 @@ in {
       default = null;
       description = "Optional, non-secret design guide for project Frontend prompts only.";
     };
-    team.instructions = lib.mkOption {
-      type = lib.types.lines;
-      default = "";
-      description = "Shared operator instructions; use the same non-secret source as Pi's AGENTS.md.";
-    };
   };
   config = lib.mkIf cfg.enable {
-    home.packages = [ pih ];
+    home.packages = lib.optional (cfg.bench.enable || cfg.browser.enable) bench;
     xdg.configFile."pi-harness/usage.json" = lib.mkIf (cfg.usagePolicy != null) {
       text = builtins.toJSON cfg.usagePolicy;
     };
@@ -82,18 +69,13 @@ in {
         notify < review && review < pause && pause < ceiling);
       message = "Pi usage thresholds require notify < review < pause < ceiling.";
     } {
-      assertion = !(cfg.team.enable || cfg.project.enable) || cfg.team.instructions != "";
-      message = "Managed profiles require explicit shared instructions via team.instructions.";
-    } {
       assertion = !(capture || recovery || cfg.native.fable) || cfg.native.enable;
       message = "Capture, recovery and Fable require native roles.";
     } {
-      assertion = !panes || (cfg.native.enable && !cfg.project.enable);
-      message = "Herdr requires native roles without the legacy project profile.";
+      assertion = !panes || cfg.native.enable;
+      message = "Herdr requires native roles.";
     }];
-    home.file = (lib.optionalAttrs cfg.team.enable (managed "team" team))
-      // (lib.optionalAttrs cfg.project.enable (managed "project" project))
-      // lib.optionalAttrs cfg.btw.enable {
+    home.file = lib.optionalAttrs cfg.btw.enable {
         ".pi/agent/extensions/btw.ts".source = "${extensions.btw-pi}/extensions/btw.ts";
       }
       // lib.optionalAttrs cfg.lowVerbosity {

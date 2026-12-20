@@ -29,7 +29,7 @@ class Script(Probe):
 
 def check():
     if not RUNTIME.get('preview'):
-        raise ValueError('browser checks require the pih-work package')
+        raise ValueError('browser checks require the pi-bench-browser package')
     with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Script) as server:
         root = Path(tmp)
         site = root / 'public'

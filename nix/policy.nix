@@ -1,9 +1,8 @@
-# Generate a separate agent directory from the same role registry as the CLI.
-# No symlinks to stock provider logins. Only explicitly trusted interactive work.
-{ pkgs, extensions, project ? false, references ? {}, frontendDesign ? null, panes ? false, capture ? false, recovery ? false }:
+# Native worker definitions and permission files. No separate agent home.
+{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, capture ? false, recovery ? false }:
 let
   inherit (pkgs) lib;
-  profiles = builtins.fromJSON (builtins.readFile ../pih/profiles.json);
+  profiles = builtins.fromJSON (builtins.readFile ../lib/profiles.json);
   roles = profiles.roles.orchestrator.children;
   permission = "${extensions.permissions}/src/index.ts";
   guide = "${extensions.guidance}/skills/modern-web-guidance";
@@ -14,9 +13,9 @@ let
   agent = name:
     let
       role = profiles.roles.${name};
-      writer = project && builtins.elem "implement" role.capabilities;
+      writer = builtins.elem "implement" role.capabilities;
       tools = profiles.capabilities.inspect ++ lib.optionals writer [ "edit" "write" ];
-      guidance = project && builtins.elem "guidance" profiles.project.${name};
+      guidance = builtins.elem "guidance" profiles.project.${name};
     in pkgs.writeText "${name}.md" ''
       ---
       name: ${name}
@@ -43,8 +42,8 @@ let
         Never change policy, credentials, repository metadata or generated artifacts. Do not run commands.
         Return changed paths and exact proposed test commands for the coordinator to review and run.
       '' else "Read-only assignment. Report evidence, not changes. Do not request write or shell tools."}
-      ${lib.optionalString (project && name == "tester") "Derive tests independently from the contract. Edit test files only. Do not rely on implementation rationale."}
-      ${lib.optionalString (project && name == "reviewer") "Reproduce or narrow each finding; separate unsupported hypotheses. Do not infer an issue count."}
+      ${lib.optionalString (name == "tester") "Derive tests independently from the contract. Edit test files only. Do not rely on implementation rationale."}
+      ${lib.optionalString (name == "reviewer") "Reproduce or narrow each finding; separate unsupported hypotheses. Do not infer an issue count."}
       ${lib.optionalString guidance "Use ls and read on ${guide}/guides for relevant offline modern-web-guidance documents (e.g. accessibility/accessibility.md). Ask the coordinator for a blind preview review; do not give the reviewer the expected route."}
       ${lib.optionalString (guidance && frontendDesign != null) "For design work, read the operator's frontend-design guide at ${frontendDesign}."}
       Do not delegate further. Escalate missing permissions. Report checks, evidence and residual risks.
@@ -103,18 +102,18 @@ let
         "*/.agents/*" = "deny";
       };
       external_directory = "deny";
-      external_directory_read = { "*" = "deny"; } // readable // lib.optionalAttrs project {
+      external_directory_read = { "*" = "deny"; } // readable // {
         "${guideKey}/SKILL.md" = "allow";
         "${guideKey}/guides" = "allow";
         "${guideKey}/guides/*" = "allow";
       };
-      bash = if project then "ask" else "deny";
+      bash = "ask";
       read = "allow";
       ls = "allow";
       grep = "allow";
       find = "allow";
-      edit = if project then "allow" else "ask";
-      write = if project then "allow" else "ask";
+      edit = "allow";
+      write = "allow";
       subagent = "ask";
       bg_wait = "allow";
     } // lib.optionalAttrs capture { output_page = "allow"; }
@@ -124,7 +123,7 @@ let
       caller_ping = "allow";
     };
   };
-in pkgs.runCommand (if project then "pi-project-profile" else "pi-team-profile") {} ''
+in pkgs.runCommand "pi-native-policy" {} ''
   mkdir -p "$out/agents" "$out/extensions/subagent" "$out/extensions/pi-permission-system"
   cp ${settings} "$out/settings.json"
   cp ${subagents} "$out/extensions/subagent/config.json"

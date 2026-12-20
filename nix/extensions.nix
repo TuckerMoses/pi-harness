@@ -30,7 +30,7 @@ in {
   # Side completions bypass the main prompt hooks. Use Pi's authenticated registry,
   # limit them to the supported subscription models, and account for them separately.
   btw-pi = let
-    registry = builtins.fromJSON (builtins.readFile ../pih/profiles.json);
+    registry = builtins.fromJSON (builtins.readFile ../lib/profiles.json);
     models = map (key: pkgs.lib.removePrefix "openai/" registry.models.${key}) [ "astra" "sol" "luna" ];
   in pkgs.runCommand "btw-pi-0.4.0" {
     src = pkgs.fetchurl {

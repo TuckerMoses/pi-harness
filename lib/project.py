@@ -1,11 +1,7 @@
-"""Opt-in, supervised project roles. This policy is for trusted workspaces, not containment."""
-import json
-import os
+"""Native role policy for trusted workspaces, not containment."""
 from pathlib import Path
-import subprocess
-from tempfile import TemporaryDirectory
 
-from profiles import PROFILES, RUNTIME, resolve, subscription
+from profiles import PROFILES, RUNTIME, resolve
 
 
 LEAD = '''You are coordinating a trusted project. Establish acceptance criteria and inspect the working tree first.
@@ -24,7 +20,7 @@ push, deploy or change machine configuration without explicit project authorizat
 def profile(role):
     canonical = PROFILES['aliases'].get(role, role)
     if canonical not in PROFILES['project']:
-        raise ValueError('unknown project role; use pih map for the working profiles')
+        raise ValueError('unknown managed role; see the role map in PROJECT.md')
     p = resolve(canonical, packages=PROFILES['project'][canonical])
     p['mode'] = 'project'
     if canonical == 'orchestrator':
@@ -65,42 +61,3 @@ def clean_workspace():
             path = directory / entry
             if path.exists() or path.is_symlink():
                 raise ValueError(f'managed profiles refuse local configuration: {path}')
-
-
-def interactive_env():
-    return {k: v for k, v in os.environ.items() if not k.startswith((
-        'OPENAI_', 'ANTHROPIC_', 'PI_CODING_AGENT_', 'PI_SUBAGENT', 'PI_PERMISSION',
-        'CLAUDE_CODE_', 'PI_AUTH_', 'PI_AGENT_', 'PI_API_'))}
-
-
-def environment(env):
-    clean_workspace()
-    root = Path(env['HOME']) / '.local/share/pi-harness/project'
-    if not (root / 'AGENTS.md').is_file():
-        raise ValueError('missing managed project profile; enable programs.pi-harness.project.enable first')
-    for source in Path(RUNTIME['project']).iterdir():
-        if (root / source.name).resolve() != source.resolve():
-            raise ValueError('project configuration differs from this build: ' + source.name)
-    for entry in ('models.json', 'mcp.json', 'SYSTEM.md', 'APPEND_SYSTEM.md', 'AGENTS.override.md'):
-        path = root / entry
-        if path.exists() or path.is_symlink():
-            raise ValueError('unexpected project configuration: ' + entry)
-    return dict(env, PI_CODING_AGENT_DIR=str(root), PI_OFFLINE='1')
-
-
-def doctor():
-    # Query only Pi's own login check and model catalog; no live prompts or child launches.
-    checks = {}
-    with TemporaryDirectory() as tmp:
-        for mode in ('direct', 'project'):
-            try:
-                env = interactive_env()
-                if mode == 'project':
-                    env = environment(env)
-                p = profile('lead') if mode == 'project' else resolve('code')
-                subscription(p, tmp, env)
-                checks[mode] = 'ready: OpenAI OAuth and catalog; no inference test'
-            except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                checks[mode] = str(exc) if type(exc) is ValueError else 'Pi preflight unavailable'
-    print(json.dumps(checks, indent=2))
-    return all(value.startswith('ready:') for value in checks.values())

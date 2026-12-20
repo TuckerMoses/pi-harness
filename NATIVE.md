@@ -8,7 +8,8 @@ Pin this flake, import `inputs.pi-harness.homeManagerModules.default` and provid
 
 ```nix
 programs.pi-harness = {
-  enable = true;                    # also provides pih for trials and admin
+  enable = true;                    # no CLI or second agent directory
+  # bench.enable = true;            # optional standalone pi-bench
   native.enable = true;
   native.backend = "portable";      # or "herdr" on a compatible machine
   # native.fable = true;          # optional, see subscription requirements below
@@ -78,4 +79,4 @@ With `programs.pi-harness.btw.enable`, Home Manager links the pinned [btw-pi 0.4
 - **Portable**: `pi-subagents` 0.90.0. Use a scoped `/subagents-steer <run-id> ...` to update a running worker. The approved tool input is `agent`, `task`, optional `async`. No arbitrary launch options. This remains the default.
 - **Herdr**: `pi-herdr-agents` 3.12.1 plus Maestro 0.1.2. Requires an actual Herdr environment for Lead, configured for the legacy CLI backend, tested in Herdr 0.9.5. The approved input is `agent`, `name`, `task`. Switch to the worker's real Pi pane and talk directly. The worker must write the report as **assistant text first**, then call `subagent_done`. A bare completion can close the pane and leave the lead with no output. The host may nudge the worker to finish, creating another model request. The parent command `/subagent` can itself cause lead inference. Use the ordinary Herdr Pi state integration; the module does not install a second copy. No silent fallback outside Herdr. This is a personal option, not the portable default. Don't rely on restoring an interrupted worker via bare `pi --session`: a pane worker also needs the child runtime and launch identity. Ordinary restored workers without that identity are refused. No peer-to-peer messaging or automatic recovery guarantee. Do not assume portable concurrency or spawn limits apply to this backend.
 
-Both backends are pinned, not mutable npm installs. See `tests/test_native.py`, `tests/test_steering.py`, `tests/test_todos.py`. The optional `tests/panes.py` must run only inside a **disposable** Highwind `--sandbox --herdr --no-attach` home with no login, never against an existing server. Pass the absolute `.#native-herdr` output, `extensions/low-verbosity.ts`, and `pih/` as its three arguments. It installs fixture files in the throwaway home, substitutes loopback providers and simulates an approval. The check is not part of a normal build.
+Both backends are pinned, not mutable npm installs. See `tests/test_native.py`, `tests/test_steering.py`, `tests/test_todos.py`. The optional `tests/panes.py` must run only inside a **disposable** Highwind `--sandbox --herdr --no-attach` home with no login, never against an existing server. Pass the absolute `.#native-herdr` output, `extensions/low-verbosity.ts`, and `lib/` as its three arguments. It installs fixture files in the throwaway home, substitutes loopback providers and simulates an approval. The check is not part of a normal build.

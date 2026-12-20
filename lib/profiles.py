@@ -1,4 +1,4 @@
-"""Resolve an entry role before starting Pi. No extension installers or provider fallback."""
+"""Shared registry, local routing and isolated benchmark profiles."""
 import json
 import os
 import re
@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 PROFILES = json.loads(Path(__file__).with_name('profiles.json').read_text())
-RUNTIME = json.loads(Path(os.environ['PIH_RUNTIME']).read_text())
+RUNTIME = json.loads(Path(os.environ['PI_HARNESS_RUNTIME']).read_text())
 BASE = ['--offline', '--no-extensions', '--no-mcp', '--no-skills', '--no-themes',
         '--no-prompt-templates', '--no-approve']
 
@@ -135,22 +135,3 @@ def subscription(profile, cwd, env):
                  if len(row.split()) >= 2 and row.split()[0] == provider}
     if not required <= available:
         raise ValueError('model absent from catalog, refusing fuzzy match')
-
-
-def team_profile():
-    lead = resolve('lead', packages=['permissions', 'nicobailon'])
-    lead['prompt'] += (' Planning pilot only. Ask before delegating. Use only named read-only workers in '
-                       'this directory, with fresh context, no model, directory or tool overrides. '
-                       'No external services. Return proposals, never claim changes were applied.')
-    return lead
-
-
-def team_environment(env):
-    root = Path(env['HOME']) / '.local/share/pi-harness/team'
-    if not (root / 'AGENTS.md').is_file():
-        raise ValueError('missing managed team profile; enable the opt-in Home Manager module first')
-    template = Path(RUNTIME['team'])
-    for path in template.iterdir():
-        if (root / path.name).resolve() != path.resolve():
-            raise ValueError('team profile not linked to this build: ' + path.name)
-    return {**env, 'PI_CODING_AGENT_DIR': str(root), 'PI_OFFLINE': '1'}

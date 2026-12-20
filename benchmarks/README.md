@@ -21,7 +21,7 @@ The second JSONL batch skipped the completed first claim. No Claude trial. Both 
 - Pyright via `pi-lsp` resolved a real reference across two Python files. Builtin codemode executed a script. Pinned Modern Web Guidance returned local search and retrieval results. Permission System rejected a denied read, allowed a permitted command and declined an ask without a UI. These are functional controls, not proof of containment.
 - Intercom 0.19.0's broker/client delivered messages both ways, excluded another job from the roster and delivery by ID, rejected an ambiguous name, and queued a message for a disconnected target. Require live receipts; `delivered` alone includes queued mail. Scope is routing, not OS security. No live Herdr or owner session involved.
 
-**RUN** In the two-child Nicobailon test, a busy background backend automatically refused the frontend's Intercom `ask`. No question reached the backend model, although the sender received a reply. Do not use this path for headless siblings. A separate three-turn `pih pair` test with two persistent Pi RPC processes delivered the question and answer without lead inference, preserved the frontend's history, excluded the backend-only marker and stopped on cancellation. Job, expiry, sequence and recipient checks were exercised separately. These tests use scripted models, not production workers.
+**RUN** In the two-child Nicobailon test, a busy background backend automatically refused the frontend's Intercom `ask`. No question reached the backend model, although the sender received a reply. Do not use this path for headless siblings. A separate three-turn `pi-bench pair` test with two persistent Pi RPC processes delivered the question and answer without lead inference, preserved the frontend's history, excluded the backend-only marker and stopped on cancellation. Job, expiry, sequence and recipient checks were exercised separately. These tests use scripted models, not production workers.
 
 ### Model access and role checks
 
@@ -38,25 +38,25 @@ These check formatting and basic role suitability, not actual project performanc
 
 ### Independent test writing
 
-**RUN** `pih compare tester --execute 1` gave Sol (medium) the pinned monorepo specification and a request for black-box pytest tests. No implementation, prior conversation, oracle, mutants or grader appeared in its input. Trial `dd66eb94b0f8494ce435` used 1,343 input + 2,915 output tokens (no cache), 59.53 seconds. It passed the upstream reference and caught all five local regressions in patch version, feature precedence, transitive updates, dependency heading and release notes. Upstream pytest caught all five too. A trivial passing suite and an always-failing one were rejected. This is a local mutation test based on TBLite, not an official task score.
+**RUN** The Tester protocol (now `pi-bench compare tester --execute 1`) gave Sol (medium) the pinned monorepo specification and a request for black-box pytest tests. No implementation, prior conversation, oracle, mutants or grader appeared in its input. Trial `dd66eb94b0f8494ce435` used 1,343 input + 2,915 output tokens (no cache), 59.53 seconds. It passed the upstream reference and caught all five local regressions in patch version, feature precedence, transitive updates, dependency heading and release notes. Upstream pytest caught all five too. A trivial passing suite and an always-failing one were rejected. This is a local mutation test based on TBLite, not an official task score.
 
 **RUN** Both saved Engineer submissions passed the independent suite as well as upstream. Re-evaluate locally without inference or modifying the original outcomes:
 
 ```sh
-pih crosscheck dd66eb94b0f8494ce435 6cbf7be3b8ee3dee98ad 95a3cf3f9a6a8f27088b
+pi-bench crosscheck dd66eb94b0f8494ce435 6cbf7be3b8ee3dee98ad 95a3cf3f9a6a8f27088b
 ```
 
-IDs are local; use `pih report` to select runs. The grader requalifies the tests, runs each candidate in disposable sandboxes and reports both outcomes. Same base model in different roles is context separation, not independent model diversity. Tests and candidates run together in the sandbox, so this is useful for regression evidence, not adversarial scoring.
+IDs are local; use `pi-bench report` to select runs. The grader requalifies the tests, runs each candidate in disposable sandboxes and reports both outcomes. Same base model in different roles is context separation, not independent model diversity. Tests and candidates run together in the sandbox, so this is useful for regression evidence, not adversarial scoring.
 
 ### Research and evidence isolation
 
 **RUN** `pi-web-access` 0.49.0 ran in a Nix check with a local mock SearXNG provider, a one-entry search allowlist, retrieval-only mode and only `web_search` exposed alongside inspection tools. The normal query reached the mock once; requests for Exa and OpenAI did not produce another mock request. This is not proof of general network isolation: the search allowlist doesn't govern page fetches. Keep it out of production until a transport policy is in place.
 
-**RUN** `pih check evidence` used Pi's native MCP and the pinned filesystem server in its own bubblewrap network and mount namespaces. Pi's three scripted requests exposed exactly `list_directory` and `read_text_file` for that server. The marker appeared only after the read; the agent instruction canary remained absent. This is a read-only test of a synthetic snapshot, not a browser result or containment of interactive Pi itself.
+**RUN** The evidence check (now `pi-bench check evidence`) used Pi's native MCP and the pinned filesystem server in its own bubblewrap network and mount namespaces. Pi's three scripted requests exposed exactly `list_directory` and `read_text_file` for that server. The marker appeared only after the read; the agent instruction canary remained absent. This is a read-only test of a synthetic snapshot, not a browser result or containment of interactive Pi itself.
 
 ### Blind checklist review with tool calls
 
-**RUN** Three independent Sol / high trials made one read each, then returned a JSON checklist. The MCP server received only `changelog_gen.py`; no tests, original version, label or engineer context. Upstream pytest confirmed that the reference passed and each mutant failed. The checklist labels are local seeded changes, not an upstream review benchmark. Each trial requires explicit selection and a limit of one, e.g. `pih compare review --task review-c1 --execute 1`. The runner checks Pi's streamed events, requests termination on unexpected extra work and enforces a wall deadline. This is not a provider-side spend cap.
+**RUN** Three independent Sol / high trials made one read each, then returned a JSON checklist. The MCP server received only `changelog_gen.py`; no tests, original version, label or engineer context. Upstream pytest confirmed that the reference passed and each mutant failed. The checklist labels are local seeded changes, not an upstream review benchmark. Each trial requires explicit selection and a limit of one, e.g. `pi-bench compare review --task review-c1 --execute 1`. The runner checks Pi's streamed events, requests termination on unexpected extra work and enforces a wall deadline. This is not a provider-side spend cap.
 
 | ID | Case | Seed | Result | Reported tokens | Seconds |
 | --- | --- | --- | --- | ---: | ---: |
@@ -91,8 +91,8 @@ One of three matched the historical choice. This tests proposal selection with o
 An early adapter dropped the fresh session UUID. Reproduced with a fake SDK child, fixed and moved on without repeating that trial. Two matched completions do not establish a winner. The bridge used more reported tokens and time on both. Cache state, startup costs and instructions differ. Count Claude usage once: Pi and the CLI reported the same totals. A missing claim is **not** zero spend.
 
 ```sh
-pih compare lead --task 24393-manager-0 --model fable --claude-route stock
-pih compare lead --task 24393-manager-0 --model fable --claude-route bridge
+pi-bench compare lead --task 24393-manager-0 --model fable --claude-route stock
+pi-bench compare lead --task 24393-manager-0 --model fable --claude-route bridge
 ```
 
 Previews only. The operator must verify [included plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), [Fable eligibility](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan), available windows and **disabled paid overage/credits** before adding `--execute 1 --confirm-no-overage`. The flag is an attestation, not a billing switch. This narrow route requires the operator's existing first-party Max/Ultra login and CLI at `~/.local/bin/claude`. It checks account type and version, strips inherited provider configuration, launches one high-effort turn, rejects unexpected model or tool surfaces and does not automatically repeat a claim. It cannot see all account usage or guarantee a provider-side spending limit. `windows` only contains recognized numeric readings from the SDK; missing windows are unknown. Ordinary checks use a fake child only.
@@ -102,8 +102,8 @@ Previews only. The operator must verify [included plan usage](https://support.cl
 The explicit single-turn routes also support **only** the changelog Engineer and Tester tasks below, with the same plan requirements, no tools and an isolated offline grader. The examples are previews; do not add execution flags without verifying the account. Switching from `stock` to `bridge` changes the system prompt and launcher, not the task, model or requested effort.
 
 ```sh
-pih compare engineer --task monorepo-changelog-cli --model fable --effort high --claude-route stock
-pih compare tester --task changelog-regression-tests --model fable --effort high --claude-route bridge
+pi-bench compare engineer --task monorepo-changelog-cli --model fable --effort high --claude-route stock
+pi-bench compare tester --task changelog-regression-tests --model fable --effort high --claude-route bridge
 ```
 
 **RUN** Both implementations passed the upstream task. Both failed the **previously saved** independently generated Sol regression suite. The suite was written before the Fable trials and had already passed the reference and rejected all five seeded regressions. An attempted Pi/Fable Tester trial timed out after 150 seconds (usage unknown). The breaker stopped both routes. That interruption is not a model answer. The separately authorized progress-aware measurement below has no stock Tester pair.
@@ -123,7 +123,7 @@ pih compare tester --task changelog-regression-tests --model fable --effort high
 | Pi/Sol medium, earlier baseline | pass | pass | 3,150 | 38.42 |
 | Pi/Sol medium, earlier Ponytail | pass | pass | 4,449 | 48.72 |
 
-The task requires a `BREAKING CHANGE` marker in the commit **body** for a major bump. Both Fable submissions also treated a mention in the subject as a major bump. `pih crosscheck` now reports two additional **post-hoc diagnostics**: a fix mentioning the phrase only in its subject should increment patch; a marker in the body should increment major. The upstream reference and both Sol submissions passed both. Both Fable submissions failed only the subject case. These diagnostics do not alter the original scores. This is evidence that the second suite adds coverage, not a general model ranking. Reported tokens and time are not comparable billing units across providers.
+The task requires a `BREAKING CHANGE` marker in the commit **body** for a major bump. Both Fable submissions also treated a mention in the subject as a major bump. `pi-bench crosscheck` now reports two additional **post-hoc diagnostics**: a fix mentioning the phrase only in its subject should increment patch; a marker in the body should increment major. The upstream reference and both Sol submissions passed both. Both Fable submissions failed only the subject case. These diagnostics do not alter the original scores. This is evidence that the second suite adds coverage, not a general model ranking. Reported tokens and time are not comparable billing units across providers.
 
 ### Shopping outcome recognition
 
@@ -152,7 +152,7 @@ Every baseline stopped after the confirmation. With verification, Sol and Astra 
 | Codemode calling grep | 14,920 |
 | Context Mode index then search | 26,314 |
 
-Use native grep for a known literal. This test does not measure context retrieval across compactions or repeated broad queries. Context Mode is restricted to the isolated lab: its serving hooks remain installed even when only two tools are exposed, and each job needs fresh storage. Billion Context loaded against a fixture with ACP subagents and updates disabled. No real account or compression performance tested. The normal launcher does not load either plugin.
+Use native grep for a known literal. This test does not measure context retrieval across compactions or repeated broad queries. Context Mode is restricted to the isolated lab: its serving hooks remain installed even when only two tools are exposed, and each job needs fresh storage. Billion Context loaded against a fixture with ACP subagents and updates disabled. No real account or compression performance tested. Native roles do not load either plugin.
 
 ### Large test logs and history retrieval (2026-12-20)
 
@@ -245,6 +245,8 @@ nix run .#context-lab -- --general --check  # synthetic transcript, hint and vie
 
 ### Native Pi and delegation (2026-12-20)
 
+**RUN, scripted providers only.** In a disposable Pi terminal, a Reviewer switched Sol → Astra using the picker, changed effort independently, cancelled then confirmed a switch to Fable, and switched back to Sol. The same four read-only tools and earlier answers were visible on return, with no change to the saved defaults. The Fable side used the real bridge and SDK with a fake CLI; live cross-provider tool execution and Claude transcript persistence are unqualified. RPC/CLI tests also covered pre-prompt overrides, restart, separate fork history, a choice after the last response, rejection of an oversized switch and signed-out CLI, and fresh-session defaults. `tests/test_project.py` now runs the multi-worker exercise through ordinary Pi. `pi-bench` is a separate evaluation command; historical examples use the current spelling, not new inference runs.
+
 **RUN, scripted providers, real processes.** The previous launcher could resume a transcript with the original built-in tools but without the role prompt, permissions extension or delegation when an external host issued plain `pi --session PATH`. `tests/test_native.py` exercises the replacement through Pi's own discovery, natural prompt routing, `--role`, fresh-start/restore, fork, manual compaction, new session and switch back. Review kept its read-only tools despite implementation requests. Changed policy, absent permissions, conflicting roles, missing OAuth and project overrides stopped before a model request. Unattended delegation was denied. Approved fixtures simulate an operator grant; the models and credentials are loopback substitutes. These are not OS isolation or a restart of a production server.
 
 | Behavior | pi-subagents 0.90.0 | pi-herdr-agents 3.12.1 + Maestro 0.1.2 |
@@ -271,7 +273,7 @@ nix run .#context-lab -- --general --check  # synthetic transcript, hint and vie
 | Large: todo boundary | 6+5 | 5/6 | 82.74 | 249,900 | 1,198,265 | 1,001 | 1,449,166 | 33.64 | `7b792b7d4b75c15586c4` |
 | Large: intact | 6+6 | 5/6 | 83.05 | 249,626 | 1,223,022 | 764 | 1,473,412 | 28.90 | `851216b65621ca5a7445` |
 
-A hit means `cacheRead > 0`, including partial hits; token coverage is `sum(cacheRead) / sum(input + cacheRead + cacheWrite)`. All cache writes reported zero. Totals include cached tokens and are **not billing figures**. `pih report` exposes per-request receipts and `pih summary` aggregates counts and coverage for protocols that capture them. Check task size before comparing groups.
+A hit means `cacheRead > 0`, including partial hits; token coverage is `sum(cacheRead) / sum(input + cacheRead + cacheWrite)`. All cache writes reported zero. Totals include cached tokens and are **not billing figures**. `pi-bench report` exposes per-request receipts and `pi-bench summary` aggregates counts and coverage for protocols that capture them. Check task size before comparing groups.
 
 **Decision: keep ordinary Pi compaction and durable [project memory](../MEMORY.md).** The large intact session reached **249,611 actual input tokens** in one request. Both arms reached 247,497 before completion; the first post-edit request reused 239,059 cached tokens vs 247,494 intact. The unchanged prefix really was reused. But the edit saved about 1.6% of total tokens at this size (10.3% on the shorter case), not uncached input or time. One update answer was lost relative to the intact run; sampling and different handoffs are confounders. One checkpoint result doesn't prove it fixes omissions. Don't enable eager edits by default or equate a high hit rate with better work.
 
@@ -307,6 +309,6 @@ nix run .#context-lab -- --retention   # automatic cuts, restart and recovery; n
 
 `smoke.json` pins six task paths from [OpenThoughts-TBLite](https://github.com/open-thoughts/OpenThoughts-TBLite/tree/f075e463472c7790b85793b392dff1fff20cc0e3) as a Harbor input. `jsonl-aggregator` and `monorepo-changelog-cli` are wired to a local adapter; select one with `--task NAME`. This is a **modified protocol**, not a Harbor leaderboard result. Nix replaces mutable environment setup; upstream generator, instruction, oracle and pytest verifier are separate fixed-output downloads. A single-turn model sees the instruction (plus a sample record for JSONL), returns Bash, and cannot directly use tools. Generated Bash runs without network in bubblewrap with read-only data, a minimal closure and tmpfs. A separate sandbox receives only a bounded output file. For the changelog task pytest runs the submitted Python inside that verifier sandbox; it is not a tamper-proof judge. Neither grader is provided to the model. This controls file access but does not implement a full VM or aggregate cgroup limits. Use only reviewed public tasks. No raw model response goes into Git.
 
-`pih check` rejects no-op and malformed controls and requires reference success. This is deliberately separate from `nix flake check`: nested user namespaces may not be available in a Nix builder. Local state is `~/.local/state/pi-harness/trials.sqlite` or under `XDG_STATE_HOME`. An unresolved claim stops that experiment, not a license to retry an unknown charge. A submitted program can be regraded without new inference. Repetitions alternate pair order. Report failures in the denominator; never infer general quality from a smoke pass.
+`pi-bench check` rejects no-op and malformed controls and requires reference success. This is deliberately separate from `nix flake check`: nested user namespaces may not be available in a Nix builder. Local state is `~/.local/state/pi-harness/trials.sqlite` or under `XDG_STATE_HOME`. An unresolved claim stops that experiment, not a license to retry an unknown charge. A submitted program can be regraded without new inference. Repetitions alternate pair order. Report failures in the denominator; never infer general quality from a smoke pass.
 
 Future lanes: more independent upstream tasks, agentic tools, full worker lifecycle, interactive Claude Code comparisons, fresh browser workflows, held-out confirmation. Keep task revisions separate from package revisions and hold worker choices fixed when varying the lead. Oracle/no-op checks, a bounded batch and a verified subscription route precede each live lane.

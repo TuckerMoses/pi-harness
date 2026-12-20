@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import access
 import bench
 import cc_guard
 import fable
@@ -18,11 +19,11 @@ from profiles import resolve
 class Fable(unittest.TestCase):
     def test_account(self):
         status = dict(loggedIn=True, authMethod='claude.ai', apiProvider='firstParty', subscriptionType='max')
-        fable.account(status)
+        access.account(status)
         for override in (dict(loggedIn=False), dict(apiKeySource='env'), dict(subscriptionType='pro'),
                          dict(authMethod='console'), dict(apiProvider='other')):
             with self.assertRaises(ValueError):
-                fable.account({**status, **override})
+                access.account({**status, **override})
         with patch.dict(os.environ, ANTHROPIC_API_KEY='not-a-key', CLAUDE_CODE_OAUTH_TOKEN='placeholder',
                         ANTHROPIC_BASE_URL='http://example.invalid', CLAUDE_CONFIG_DIR='/untrusted'):
             self.assertFalse(set(fable.environment()) & {'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN',

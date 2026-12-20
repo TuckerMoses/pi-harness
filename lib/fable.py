@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import subprocess
 import sys
@@ -10,44 +9,12 @@ from tempfile import TemporaryDirectory
 import time
 
 import bench
+from access import environment, preflight
 import cc_guard
 from cc_guard import MODEL
 import task
 
 TASKS = set(task.MANAGER) | {task.CHANGELOG, task.TESTER}
-
-
-def environment():
-    return {**bench.clean_env(), 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
-            'CLAUDE_CODE_SKIP_PROMPT_HISTORY': '1', 'DISABLE_AUTOUPDATER': '1',
-            'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1', 'ENABLE_CLAUDEAI_MCP_SERVERS': '0',
-            'DISABLE_AUTO_COMPACT': '1', 'CLAUDE_CODE_MAX_RETRIES': '0'}
-
-
-def account(status):
-    if not (status.get('loggedIn') is True and status.get('authMethod') == 'claude.ai'
-            and status.get('apiProvider') == 'firstParty' and status.get('subscriptionType') in ('max', 'ultra')
-            and not status.get('apiKeySource')):
-        raise ValueError('requires a first-party Claude.ai Max/Ultra login without API keys')
-
-
-def preflight():
-    binary = Path.home() / '.local/bin/claude'
-    if not binary.is_file() or not os.access(binary, os.X_OK):
-        raise ValueError('expected a local Claude Code executable')
-    binary = binary.resolve()
-    with TemporaryDirectory() as tmp:
-        def query(*args):
-            proc = subprocess.run([binary, *args], env=environment(), cwd=tmp, capture_output=True,
-                                  stdin=subprocess.DEVNULL, timeout=20)
-            if proc.returncode:
-                raise ValueError('Claude CLI preflight failed')
-            return proc.stdout
-        version = query('--version').decode().split()[0]
-        if not re.fullmatch(r'\d+\.\d+\.\d+', version) or tuple(map(int, version.split('.'))) < (2, 1, 321):
-            raise ValueError('Fable 5.2 requires Claude Code 2.1.321 or later')
-        account(json.loads(query('auth', 'status', '--json')))
-    return binary, version
 
 
 # Sample before the old deadline. Only new, substantive content deltas can
@@ -190,7 +157,7 @@ def calibration(db, profile, name, engine, requalify=None):
                 print(task.controls(name), flush=True)
                 program, raw_metrics = db.execute('SELECT program,metrics FROM trials WHERE id=?', (previous_id,)).fetchone()
                 return finish(db, previous_id, name, program, json.loads(raw_metrics))
-            raise ValueError('this calibration arm was already attempted; see pih report')
+            raise ValueError('this calibration arm was already attempted; see pi-bench report')
     for provider in ('claude-code', 'claude-bridge'):
         bench.check_breaker(db, provider + '/' + MODEL)
     print(task.controls(name), flush=True)
