@@ -1,4 +1,4 @@
-{ pkgs, pi, extensions, bridge, team, project, herdrSource }:
+{ pkgs, pi, extensions, bridge, team, project, herdrSource, preview ? null }:
 let
   inherit (pkgs) lib;
   tasks = import ./tasks.nix { inherit pkgs; };
@@ -9,6 +9,14 @@ let
   pytest = pkgs.python313.withPackages (p: [ p.pytest ]);
   cfg = pkgs.writeText "pi-harness-runtime.json" (builtins.toJSON {
     inherit tasks team project;
+    preview = if preview == null then null else {
+      user = "${preview.user}/bin/browser-preview-user";
+      frontend = "${preview.frontend}/bin/browser-preview-frontend";
+      client = pkgs.writeShellScript "pih-viewport" ''
+        export PI_MCP=${pi}/lib/node_modules/pi-monorepo/node_modules/@earendil-works/pi-mcp/dist/index.js
+        exec ${lib.getExe pkgs.nodejs_24} ${../pih/viewport.mjs} "$@"
+      '';
+    };
     herdr = pkgs.runCommand "pi-herdr-state.ts" {} ''
       cp ${herdrSource}/src/integration/assets/pi/herdr-agent-state.ts "$out"
     '';

@@ -43,7 +43,7 @@ async def worker(profile, work, env):
     cmd = [*bench.isolated_command(profile, work), '--mode', 'rpc']
     proc = await asyncio.create_subprocess_exec(*cmd, cwd=work, env=env,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL, limit=2**20)
+        stderr=asyncio.subprocess.DEVNULL, limit=2**22)  # RPC can echo the full base64 viewport image
     try:
         yield proc
     finally:

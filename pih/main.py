@@ -17,13 +17,14 @@ import project
 import sessions
 import task
 import visual
+import viewport
 from profiles import PROFILES, RUNTIME, command, resolve, route, subscription, team_profile, team_environment, variants
 
 
 def cli():
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog='pih', description='Role launcher and benchmark planner. Preview by default.')
-    parser.add_argument('entry', nargs='?', default='auto', help='auto, ROLE, project, doctor, map, pair, check, compare ROLE, crosscheck, acknowledge, limits, summary, report or roles')
+    parser.add_argument('entry', nargs='?', default='auto', help='auto, ROLE, project, doctor, map, observe, verify, inspect-ui, pair, check, compare ROLE, crosscheck, acknowledge, limits, summary, report or roles')
     parser.add_argument('request', nargs='*')
     parser.add_argument('--model', help='alias or provider/model')
     parser.add_argument('--effort', choices=['low', 'medium', 'high', 'xhigh'])
@@ -38,7 +39,9 @@ def cli():
     suite.add_argument('--task', choices=sorted(task.TASKS))
     suite.add_argument('--replay', type=Path, help='local Shopping reference directory for a blind User replay')
     parser.add_argument('--repeats', default=1, type=int)
-    parser.add_argument('--execute', type=int, metavar='REQUESTS', help='live trial limit, 1–4; MCP review takes one two-turn trial')
+    parser.add_argument('--execute', type=int, metavar='REQUESTS', help='live trial limit, 1–4; UI reviews permit one episode of up to eight turns')
+    parser.add_argument('--site', type=Path, help='observe, verify or inspect-ui: owner-staged public static snapshot')
+    parser.add_argument('--frames', type=Path, help='optional new private screenshot directory outside the site')
     parser.add_argument('--claude-route', choices=['stock', 'bridge'], help='one explicit Fable calibration')
     parser.add_argument('--confirm-no-overage', action='store_true', help='confirm paid credits/overage are disabled and included use is authorized')
     modes = parser.add_mutually_exclusive_group()
@@ -49,6 +52,15 @@ def cli():
     args = parser.parse_args()
     changes = dict(model=args.against, effort=args.against_effort, add=args.add_package,
                    remove=args.remove_package, replace=args.replace_package)
+    if args.entry in PROFILES['observers']:
+        if (args.model or args.package or args.effort or args.team or args.resume or args.repeats != 1
+                or args.trusted or args.task or args.replay or args.claude_route or args.confirm_no_overage
+                or any(c is not None for c in changes.values())):
+            parser.error('UI jobs only take a goal, --site, optional --project, --frames and --execute 1')
+        viewport.launch(args)
+        return
+    if args.site or args.frames:
+        parser.error('use observe, verify or inspect-ui for an isolated UI review')
     if args.confirm_no_overage and (not args.claude_route or args.execute != 1):
         parser.error('confirmation applies to one explicit Claude calibration only')
     if args.entry != 'compare' and (args.execute is not None or args.task or args.replay or args.claude_route or args.repeats != 1
@@ -110,6 +122,12 @@ def cli():
             print(f"{name:15} {p['model']:35} {p['effort']}")
         return
     if args.entry == 'check':
+        if args.request == ['browser']:
+            import preview_check
+            print(preview_check.check())
+            return
+        if args.request and args.request != ['evidence']:
+            parser.error('check accepts browser, evidence or no arguments')
         print(evidence.check(), flush=True)
         if args.request == ['evidence']:
             return

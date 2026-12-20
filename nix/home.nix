@@ -1,5 +1,5 @@
 # No activation scripts, credential copies, or changes to stock Pi.
-{ pih, team, project }:
+{ pih, pih-work, team, project }:
 { lib, config, ... }:
 let
   cfg = config.programs.pi-harness;
@@ -22,6 +22,7 @@ in {
     };
     team.enable = lib.mkEnableOption "an independent, read-only planning profile";
     project.enable = lib.mkEnableOption "a separate trusted working profile with supervised writer delegation";
+    browser.enable = lib.mkEnableOption "isolated public static demo review with Chromium (x86_64 Linux)";
     team.instructions = lib.mkOption {
       type = lib.types.lines;
       default = "";
@@ -29,7 +30,7 @@ in {
     };
   };
   config = lib.mkIf cfg.enable {
-    home.packages = [ pih ];
+    home.packages = [ (if cfg.browser.enable then pih-work else pih) ];
     xdg.configFile."pi-harness/usage.json" = lib.mkIf (cfg.usagePolicy != null) {
       text = builtins.toJSON cfg.usagePolicy;
     };

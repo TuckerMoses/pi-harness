@@ -11,12 +11,16 @@
       bridge = import ./nix/bridge.nix { inherit pkgs pi; };
       team = import ./nix/team.nix { inherit pkgs extensions; };
       project = import ./nix/team.nix { inherit pkgs extensions; project = true; };
-      pih = import ./nix/runtime.nix {
-        inherit pkgs pi extensions bridge team project;
+      preview = pkgs.lib.genAttrs [ "user" "frontend" ] (profile: import ./nix/browser.nix {
+        inherit pkgs pi profile; preview = true;
+      });
+      runtime = { inherit pkgs pi extensions bridge team project;
         herdrSource = unstable.legacyPackages.${system}.herdr.src;
       };
+      pih = import ./nix/runtime.nix runtime;
+      pih-work = import ./nix/runtime.nix (runtime // { inherit preview; });
     in {
-      homeManagerModules.default = import ./nix/home.nix { inherit pih team project; };
+      homeManagerModules.default = import ./nix/home.nix { inherit pih pih-work team project; };
       checks.${system} = {
         harness = pkgs.runCommand "pi-harness-check" {} ''
         export HOME="$TMPDIR/home" PYTHONPATH=${./pih}
@@ -40,7 +44,9 @@
       '';
       };
       packages.${system} = extensions // {
-        inherit pi bridge pih team project;
+        inherit pi bridge pih pih-work team project;
+        browser-preview-user = preview.user;
+        browser-preview-frontend = preview.frontend;
         shopping-reference = import ./nix/shopping.nix { inherit pkgs pih; };
         shopping-journey = import ./nix/shopping.nix { inherit pkgs pih; navigate = true; };
         browser-user = import ./nix/browser.nix { inherit pkgs pi; profile = "user"; };
