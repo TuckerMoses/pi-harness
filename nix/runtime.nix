@@ -1,4 +1,4 @@
-{ pkgs, pi, extensions, bridge, team, project, herdrSource, preview ? null }:
+{ pkgs, pi, extensions, bridge, team, project, herdrSource, preview ? null, frontendDesign ? null }:
 let
   inherit (pkgs) lib;
   tasks = import ./tasks.nix { inherit pkgs; };
@@ -8,7 +8,7 @@ let
   closure = roots: "${pkgs.closureInfo { rootPaths = roots; }}/store-paths";
   pytest = pkgs.python313.withPackages (p: [ p.pytest ]);
   cfg = pkgs.writeText "pi-harness-runtime.json" (builtins.toJSON {
-    inherit tasks team project;
+    inherit tasks team project frontendDesign;
     preview = if preview == null then null else {
       user = "${preview.user}/bin/browser-preview-user";
       frontend = "${preview.frontend}/bin/browser-preview-frontend";

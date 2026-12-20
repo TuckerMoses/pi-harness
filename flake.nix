@@ -20,7 +20,7 @@
       pih = import ./nix/runtime.nix runtime;
       pih-work = import ./nix/runtime.nix (runtime // { inherit preview; });
     in {
-      homeManagerModules.default = import ./nix/home.nix { inherit pih pih-work team project; };
+      homeManagerModules.default = import ./nix/home.nix { inherit runtime preview; };
       checks.${system} = {
         harness = pkgs.runCommand "pi-harness-check" {} ''
         export HOME="$TMPDIR/home" PYTHONPATH=${./pih}

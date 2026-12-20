@@ -119,7 +119,12 @@ def subscription(profile, cwd, env):
     def query(args):
         return subprocess.run([RUNTIME['pi'], *args], cwd=cwd, env=env, capture_output=True,
                               text=True, timeout=15, check=True).stdout
-    status = json.loads(query(['auth', 'check', '--provider', provider, '--json', '--no-refresh']))
+    try:
+        status = json.loads(query(['auth', 'check', '--provider', provider, '--json', '--no-refresh']))
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode not in (1, 2):
+            raise
+        raise ValueError('OpenAI login missing, invalid or expired; check the selected Pi agent directory') from None
     if status.get('status') != 'ready' or status.get('authType') != 'oauth':
         raise ValueError('requires a ready OpenAI subscription login; no API fallback')
     models = query([*BASE, '--list-models'])

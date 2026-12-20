@@ -1,10 +1,24 @@
 # No activation scripts, credential copies, or changes to stock Pi.
-{ pih, pih-work, team, project }:
+{ runtime, preview }:
 { lib, config, ... }:
 let
   cfg = config.programs.pi-harness;
+  inherit (runtime) pkgs extensions;
+  # Materialize only selected documents, not a read grant to their source tree.
+  document = file: pkgs.runCommand "pi-reference.md" {} ''
+    cp ${lib.escapeShellArg "${file}"} "$out"
+  '';
+  references = lib.mapAttrs (_: document) cfg.team.references;
+  frontendDesign = if cfg.project.frontendDesign == null then null else document cfg.project.frontendDesign;
+  team = import ./team.nix { inherit pkgs extensions references; };
+  project = import ./team.nix { inherit pkgs extensions references frontendDesign; project = true; };
+  pih = import ./runtime.nix (runtime // { inherit team project frontendDesign; }
+    // lib.optionalAttrs cfg.browser.enable { inherit preview; });
   managed = name: source: let dir = ".local/share/pi-harness/${name}"; in {
-    "${dir}/AGENTS.md".text = cfg.team.instructions;
+    "${dir}/AGENTS.md".text = cfg.team.instructions + lib.optionalString (references != {}) (''
+
+      Read these documents with the read tool when called for by the instructions above:
+    '' + lib.concatStringsSep "\n" (lib.mapAttrsToList (key: file: "- ${key}: ${file}") references));
     "${dir}/settings.json".source = "${source}/settings.json";
     "${dir}/agents".source = "${source}/agents";
     "${dir}/extensions".source = "${source}/extensions";
@@ -23,6 +37,16 @@ in {
     team.enable = lib.mkEnableOption "an independent, read-only planning profile";
     project.enable = lib.mkEnableOption "a separate trusted working profile with supervised writer delegation";
     browser.enable = lib.mkEnableOption "isolated public static demo review with Chromium (x86_64 Linux)";
+    team.references = lib.mkOption {
+      type = lib.types.attrsOf lib.types.path;
+      default = {};
+      description = "Non-secret reference documents named in shared instructions. Only these files receive read grants.";
+    };
+    project.frontendDesign = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Optional, non-secret design guide for project Frontend prompts only.";
+    };
     team.instructions = lib.mkOption {
       type = lib.types.lines;
       default = "";
@@ -30,7 +54,7 @@ in {
     };
   };
   config = lib.mkIf cfg.enable {
-    home.packages = [ (if cfg.browser.enable then pih-work else pih) ];
+    home.packages = [ pih ];
     xdg.configFile."pi-harness/usage.json" = lib.mkIf (cfg.usagePolicy != null) {
       text = builtins.toJSON cfg.usagePolicy;
     };

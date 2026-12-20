@@ -35,6 +35,8 @@ def profile(role):
         if 'write' in p['tools']:
             p['prompt'] += (' Only edit assigned files. Inspect existing changes first. Ask for shell approval for checks.'
                             ' Never commit, push or deploy without explicit permission.')
+        if canonical == 'frontend' and RUNTIME.get('frontendDesign'):
+            p['prompt'] += ' For design work, read the operator’s frontend-design guide at ' + RUNTIME['frontendDesign']
         if canonical == 'tester':
             p['prompt'] += ' Work from the contract independently. Edit only tests, not production files.'
         if canonical == 'researcher':
@@ -45,9 +47,13 @@ def profile(role):
 def mapping():
     for name in PROFILES['project']:
         p = profile(name)
-        print(f"{name:15} {p['model']:30} {p['effort']:7} {', '.join(p['packages'])}")
+        features = list(p['packages'])
+        if name == 'frontend' and RUNTIME.get('frontendDesign'):
+            features.append('frontend-design')
+        print(f"{name:15} {p['model']:30} {p['effort']:7} {', '.join(features)}")
     for name, spec in PROFILES['observers'].items():
-        print(f"{name:15} {PROFILES['models'][spec['model']]:30} {spec['effort']:7} isolated browser (separate job)")
+        status = 'separate job' if RUNTIME.get('preview') else 'not built'
+        print(f"{name:15} {PROFILES['models'][spec['model']]:30} {spec['effort']:7} isolated browser ({status})")
 
 
 def clean_workspace():

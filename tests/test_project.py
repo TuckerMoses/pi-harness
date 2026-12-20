@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import threading
 import unittest
@@ -73,6 +74,8 @@ class Project(unittest.TestCase):
             file = sessions.directory(managed, False) / 'demo.jsonl'
             file.write_text('fixture')
             self.assertEqual(sessions.resume('auto', False, project_mode=True), (managed, file))
+            with patch.dict(RUNTIME, project='changed-policy'), self.assertRaises(ValueError):
+                sessions.resume('auto', False, project_mode=True)
             with self.assertRaises(ValueError):
                 sessions.resume('auto', False)
             (Path(tmp) / '.pi/agent').mkdir(parents=True)
@@ -138,7 +141,14 @@ class Project(unittest.TestCase):
             self.assertFalse((work / '.env').exists())
             self.assertFalse(Path(tmp, 'outside.txt').exists())
             self.assertEqual((work / 'parity.py').read_text(), 'def even(n): return n % 2 == 0\n')
-            self.assertIn('even(0)', (work / 'test_parity.py').read_text())
+            # Only the exact, locally scripted fixture is executable in this check.
+            self.assertEqual((work / 'test_parity.py').read_text(), 'from parity import even\nassert even(0) and not even(1)\n')
+            run = [sys.executable, '-B', 'test_parity.py']
+            subprocess.run(run, cwd=work, env=env, check=True, timeout=5)
+            (work / 'parity.py').write_text('def even(n): return True\n')
+            broken = subprocess.run(run, cwd=work, env=env, capture_output=True, timeout=5)
+            self.assertNotEqual(broken.returncode, 0)
+            self.assertIn(b'AssertionError', broken.stderr)
             self.assertIn('Parity', (work / 'index.html').read_text())
             for role in roles:
                 messages = str(server.history[role][-1]['messages'])

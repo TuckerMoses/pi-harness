@@ -225,6 +225,11 @@ def cli():
         env = team_environment(env)
     if 'guidance' in profile['packages']:
         env['PATH'] = RUNTIME['guidanceBin'] + os.pathsep + env['PATH']
+    with closing(bench.ledger()) as db:
+        bench.check_breaker(db, profile['model'])
+        if 'nicobailon' in profile['packages']:
+            for child in profile['children']:
+                bench.check_breaker(db, resolve(child)['model'])
     subscription(profile, Path.cwd(), env)
     cmd = command(profile) + ['--session-dir', str(sessions.directory(profile, args.team))]
     # Only the interactive owner process receives the multiplexer integration.

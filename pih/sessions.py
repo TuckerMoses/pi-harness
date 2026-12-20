@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from profiles import PROFILES, resolve, team_profile
+from profiles import PROFILES, RUNTIME, resolve, team_profile
 
 
 def root():
@@ -18,6 +18,9 @@ def identity(profile, team):
     result['team'] = team
     if profile.get('mode') == 'project':
         result['project'] = True
+    if team or result.get('project'):
+        # Managed sessions also bind the worker definitions and permission policy.
+        profile = dict(profile, managed=RUNTIME['team' if team else 'project'])
     result['fingerprint'] = hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
     return result
 
