@@ -20,6 +20,12 @@ in pkgs.writeShellScriptBin "context-lab" ''
   export PIH_RUNTIME=${pih.runtime} PYTHONPATH=${../pih}:${cb}/src TIKTOKEN_CACHE_DIR=${cb}/encoding
   export CB_REV=${rev} TODO_SOURCE=${../extensions/todo-compact.ts}
   export LIVE_COMPACT=${extensions.live-compact}/src/extension.js BILLION=${extensions.billion}/dist/agent/billion-context.js
+  if [ "''${1:-}" = --triage ] || [ "''${1:-}" = --recall ]; then
+    [ "$#" = 1 ] || { echo 'These scripted checks take no other arguments.' >&2; exit 2; }
+    export RECALL_SOURCE=${extensions.recall}/src/index.ts CONTEXT_SOURCE=${extensions.context}/pi/index.js
+    export TEST_PYTEST=${pkgs.python3Packages.pytest}/bin/pytest
+    exec ${python}/bin/python3 -Bs ${../benchmarks}/retrieval.py "$1"
+  fi
   if [ "''${1:-}" = --retention ]; then
     [ "$#" = 1 ] || { echo 'The scripted retention rehearsal takes no other arguments.' >&2; exit 2; }
     export RECOVERY_SOURCE=${../extensions/recovery.ts} PYTHONPATH=${../benchmarks}:$PYTHONPATH

@@ -146,6 +146,36 @@ Every baseline stopped after the confirmation. With verification, Sol and Astra 
 
 Use native grep for a known literal. This test does not measure context retrieval across compactions or repeated broad queries. Context Mode is restricted to the isolated lab: its serving hooks remain installed even when only two tools are exposed, and each job needs fresh storage. Billion Context loaded against a fixture with ACP subagents and updates disabled. No real account or compression performance tested. The normal launcher does not load either plugin.
 
+### Large test logs and history retrieval (2026-12-20)
+
+**RUN**, pinned Pi, real pytest 9 and real extensions against a scripted loopback provider. Reproduce with `nix run .#context-lab -- --triage` and `nix run .#context-lab -- --recall` ([source](retrieval.py)). Neither command accepts live execution. These check what reaches the model, not whether a model picks the right tool, diagnoses a bug or follows a correction. `cl100k_base` estimates, not subscription usage. Small variation from timestamps, paths and IDs is expected.
+
+**Test output.** A synthetic 3,000-test suite ran clean, with three assertion failures and a setup error, then with the same faults and 3,600 extra lines of captured stdout. Pytest ran separately with `-vv` and `-q`, `--tb=short -rfE` and JUnit XML. Pi's Bash tool replayed the saved logs and real exit status, so each verbose strategy saw the same source. Raw verbose logs were 53,429 / 53,743 / 93,943 tokens. Even quiet mode generated 40,754 tokens in the noisy case. Pi already clips long shell results before the model sees them.
+
+| Strategy | Clean | Faults | Noisy | Distinct diagnostic codes, faults / noisy | Noisy cumulative input |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Native verbose | 7,707 | 7,744 | 12,981 | 4/4, 1/4 | 14,933 |
+| Native quiet | 227 | 560 | 13,009 | 4/4, 1/4 | 14,963 |
+| Context Mode auto + search | 98 | 490 | 333 | 4/4, 1/4 | 5,559 |
+| Native summary + grep | 14 | 150 | 150 | 4/4, 4/4 | 3,185 |
+| Native summary + Context Mode file index + search | 14 | 244 | 808 | 2/4, 4/4 | 7,883 |
+
+First three numeric columns sum **new tool-result text** across calls. The last estimates cumulative request input including repeated messages and serialized schemas, excluding protocol framing and tool-call arguments. All routes preserved success/failure in the tool error flag and ultimately exposed all four failure summary entries. Context Mode 2.2.22's automatic first replies contained **zero of four exact failure summary entries** in both failing runs (57/87 tokens). One `ctx_search` for FAILED, ERROR and diagnostic recovered the entries, but not all diagnostics. Direct file indexing avoids the clipped Bash result; a single search for diagnostic still isn't exhaustive. No pagination. The known-prefix grep is a favorable case, not a general failure parser. Diagnostic counts measure the presence of fixture markers, not correct attribution to test IDs.
+
+**Recommendation:** keep the full log and machine-readable report in private per-run storage. Preserve the runner's exit code, show totals and a bounded list of failing IDs first, then open only the relevant failure. The short summary here took 104 tokens. Selecting one middle failure from JUnit XML by name, without knowing the diagnostic text, added just 61/114 tokens and returned only that failure's diagnostic in both runs. Use suite-qualified IDs in real projects. On crashes, collection errors, missing reports or too many failures, flag incomplete output and page through the saved log; never treat silence as a pass. Keep Context Mode optional for exploratory search, with isolated job storage, not as the sole test oracle.
+
+**Compaction Recall.** Native Pi wrote four automatic compactions (260,646–261,151 estimated pre-cut tokens; eight split/history summary requests). The scripted summaries deliberately omitted every detail. Each probe resumed an independent copy in an empty directory. Six topics had both an original rule and a later correction, each with a distinct marker. This is a retrieval stress test, **not** an estimate of live Pi summary accuracy.
+
+| [pi-compaction-recall 0.3.1](https://github.com/shttty/compaction-recall) | Both versions automatically surfaced | Both via explicit topic search |
+| --- | ---: | ---: |
+| Stock Pi with deliberately empty summaries | 0/6 | — |
+| Lite, history_grep | 0/6 | 6/6 |
+| Full, history_recall | 4/6 | 6/6 |
+
+Each explicit search was supplied the original topic, not the answer. Full mode found the four short questions with matching vocabulary. A paraphrase (salaries vs payroll) produced unrelated hints. A long prompt exceeded the default 280 gate; `autoGate=512` recovered both markers on that one retest. These are lexical hints, not an authority resolver. Old and revoked rules can arrive together. The index excludes tool-result bodies. Neither searching for text in a 36 KB read nor expanding its neighboring call found the buried marker. Supplying the result ID and page offset directly did; that is a positive control, not autonomous discovery.
+
+**Together:** Context Mode preserved the tested staging hints but filtered `history_expand` itself. An additional `ctx_search` recovered the hidden marker. Setting `contextMode.excludeTools` to `["history_expand", "history_grep", "history_recall"]` restored the full requested page immediately. This setting does not isolate indexes. Neither extension is enabled by this benchmark. Prefer testing full recall before adopting a custom equivalent; keep current requirements and test artifacts independently accessible.
+
 ### Native Pi and delegation (2026-12-20)
 
 **RUN, scripted providers, real processes.** The previous launcher could resume a transcript with the original built-in tools but without the role prompt, permissions extension or delegation when an external host issued plain `pi --session PATH`. `tests/test_native.py` exercises the replacement through Pi's own discovery, natural prompt routing, `--role`, fresh-start/restore, fork, manual compaction, new session and switch back. Review kept its read-only tools despite implementation requests. Changed policy, absent permissions, conflicting roles, missing OAuth and project overrides stopped before a model request. Unattended delegation was denied. Approved fixtures simulate an operator grant; the models and credentials are loopback substitutes. These are not OS isolation or a restart of a production server.

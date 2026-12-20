@@ -36,7 +36,7 @@ def record(i):
                    f'available for pickup {i}' + ' remaining ' * 11) + '\n\n' for k in range(230))
 
 
-async def rehearse(root, server):
+async def rehearse(root, server, seed_prompts=None):
     base, work, env = workspace(root, resolve('engineer', 'fixture/lab', effort='off'), server)
     settings = work / '.pi/settings.json'
     config = json.loads(settings.read_text())
@@ -84,19 +84,23 @@ async def rehearse(root, server):
 
     original = 'Keep the archives intact. Staging allowed.'
     correction = 'Staging approval revoked.'
-    async with session(transcript, True) as send:
+    prompts = seed_prompts if seed_prompts is not None else {0: original, 6: correction}
+    async with session(transcript, seed_prompts is None) as send:
         for i in range(150):
             path = f'trace{i:03d}.md'
             (work / path).write_text(record(i))
-            text = await send({0: original, 6: correction}.get(i, f'Inspect sample {i}.'), ('read', {'path': path}))
+            text = await send(prompts.get(i, f'Inspect sample {i}.'), ('read', {'path': path}))
             if not i:
                 assert 'LARCH442' in text
             if server.summaries:
-                assert original in text and correction in text
+                if seed_prompts is None:
+                    assert original in text and correction in text
                 if len(cuts()) >= 4:
                     break
     positions = cuts()
     assert len(positions) == 4 and server.summaries >= 4 and not server.marker_seen
+    if seed_prompts is not None:
+        return transcript.read_bytes(), positions
     # On the same transcript, compare ordinary resume and the optional projection.
     control = root / 'control.jsonl'
     control.write_bytes(transcript.read_bytes())

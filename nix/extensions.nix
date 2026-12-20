@@ -69,6 +69,21 @@ in {
     tar xf "$maestro" -C "$out/node_modules/@nubl/maestro" --strip-components=1
     test -s "$out/pi-extension/subagents/index.ts"
   '';
+  recall = pkgs.runCommand "pi-compaction-recall-0.3.1" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/pi-compaction-recall/-/pi-compaction-recall-0.3.1.tgz";
+      hash = "sha512-FaXE3CIWHrYQ1Ls9nBjtJk2qBuEEwsS6csuVBcmu3ZibJ9R4WtrV0aWgf00Kj1ffULyUyDyENf7QKWw+I67EjA==";
+    };
+    jieba = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/jieba-wasm/-/jieba-wasm-2.4.0.tgz";
+      hash = "sha512-ZvQdS+FGifrFXZIXSgOyOgEz+1wdy1P4vSvwe37FVtku9ycSdHTZbHqF5i9tMN1JucoAmeiLBeI6/YaqcGD+KA==";
+    };
+  } ''
+    mkdir -p "$out/node_modules/jieba-wasm"
+    tar xf "$src" -C "$out" --strip-components=1
+    tar xf "$jieba" -C "$out/node_modules/jieba-wasm" --strip-components=1
+    test -s "$out/src/index.ts"
+  '';
   context = pkgs.runCommand "context-mode-2.2.22" {
     src = pkgs.fetchurl {
       url = "https://registry.npmjs.org/context-mode/-/context-mode-2.2.22.tgz";
