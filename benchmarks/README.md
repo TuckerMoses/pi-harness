@@ -54,6 +54,18 @@ IDs are local; use `pih report` to select runs. The grader requalifies the tests
 
 **RUN** `pih check evidence` used Pi's native MCP and the pinned filesystem server in its own bubblewrap network and mount namespaces. Pi's three scripted requests exposed exactly `list_directory` and `read_text_file` for that server. The marker appeared only after the read; the agent instruction canary remained absent. This is a read-only test of a synthetic snapshot, not a browser result or containment of interactive Pi itself.
 
+### Blind checklist review with tool calls
+
+**RUN** Three independent Sol / high trials made one read each, then returned a JSON checklist. The MCP server received only `changelog_gen.py`; no tests, original version, label or engineer context. Upstream pytest confirmed that the reference passed and each mutant failed. The checklist labels are local seeded changes, not an upstream review benchmark. Each trial requires explicit selection and a limit of one, e.g. `pih compare review --task review-c1 --execute 1`. The runner checks Pi's streamed events, requests termination on unexpected extra work and enforces a wall deadline. This is not a provider-side spend cap.
+
+| ID | Case | Seed | Result | Reported tokens | Seconds |
+| --- | --- | --- | --- | ---: | ---: |
+| bb4c0f32fc5da82dc6a4 | c1 | transitive propagation | fail: selected all five labels | 3,838 | 8.24 |
+| 2244a2f8ffba9ef42288 | c2 | unchanged reference | pass: no findings | 3,821 | 9.65 |
+| b0a22cd6b934a55a8785 | c3 | feature priority | pass: correct label only | 3,783 | 11.41 |
+
+2/3 exact. Both seeded labels identified, but four extra labels on one case. A single mutation can have downstream effects, so these are extra labels relative to the seed rather than four separately adjudicated false claims. This screen does not qualify autonomous review. No retries or changes to grades. Avoid using any of these seen tasks as final holdouts.
+
 ### Context screening
 
 **RUN** `test_search_payload` compared four ways to find a known term in 500 markdown records. Every path returned the same marker. Cumulative JSON request bytes, including tool declarations and replayed history, using a scripted endpoint (not inference or billing):

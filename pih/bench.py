@@ -22,7 +22,8 @@ def plan(profiles, repeats, name=task.DEFAULT):
         raise ValueError('duplicate configurations')
     if any(p['role'] != task.role(name) for p in profiles):
         raise ValueError('task requires ' + task.role(name))
-    protocol = ('one-shot-json' if name in task.FIXTURES else
+    protocol = ('mcp-review' if name in task.REVIEWS else
+                'one-shot-json' if name in task.FIXTURES else
                 'one-shot-pytest' if name == task.TESTER else 'one-shot-bash')
     for i in range(repeats):
         for profile in profiles[::1 if i % 2 == 0 else -1]:
@@ -142,16 +143,42 @@ def ledger():
 def report(db):
     # Never export submitted programs, host paths, provider headers or transcripts.
     rows = []
-    for key, raw, status, started, metrics in db.execute(
-            'SELECT id,spec,status,started,metrics FROM trials ORDER BY started,id'):
+    for key, raw, status, started, metrics, response in db.execute(
+            'SELECT id,spec,status,started,metrics,CASE WHEN length(program)<=4096 THEN program END '
+            'FROM trials ORDER BY started,id'):
         spec = json.loads(raw)
         profile = spec['profile']
+        measured = json.loads(metrics) if metrics else None
+        if measured and spec['task'] in task.REVIEWS and response is not None:
+            measured.setdefault('checklist', task.review_metrics(response, spec['task']))
         rows.append(dict(id=key, started=started, status=status, task=spec['task'],
                          revision=spec['revision'], protocol=spec['protocol'],
                          role=profile['role'], model=profile['model'], effort=profile['effort'],
                          packages=profile['packages'], repetition=spec['repetition'],
-                         metrics=json.loads(metrics) if metrics else None))
+                         metrics=measured))
     return rows
+
+
+def summary(db):
+    rows = report(db)
+    groups = {}
+    for row in rows:
+        fields = {k: row[k] for k in ('role', 'model', 'effort', 'packages', 'protocol')}
+        totals = groups.setdefault(json.dumps(fields), dict(**fields, attempts=0, passed=0, failed=0,
+            unresolved=0, missing_usage=0, reported_tokens=0, pi_seconds=0, calls=0))
+        totals['attempts'] += 1
+        status = row['status']
+        totals[{'pass': 'passed', 'fail': 'failed'}.get(status, 'unresolved')] += 1
+        metrics = row['metrics'] or {}
+        count = metrics.get('usage', {}).get('totalTokens')
+        if count is None:
+            totals['missing_usage'] += 1
+        totals['reported_tokens'] += count or 0
+        totals['pi_seconds'] = round(totals['pi_seconds'] + metrics.get('seconds', 0), 2)
+        totals['calls'] += metrics.get('calls', 0)
+    return dict(scope='Recorded benchmark trials only. Not account-wide usage or cost.',
+                attempts=len(rows), reported_tokens=sum(g['reported_tokens'] for g in groups.values()),
+                missing_usage=sum(g['missing_usage'] for g in groups.values()), groups=list(groups.values()))
 
 
 def crosscheck(db, tester_id, candidate_ids):
@@ -221,10 +248,14 @@ def run(db, trials, budget):
                            (trial_id, json.dumps(spec), 'running', int(time.time())))
             budget -= 1
             try:
-                program, metrics = infer(profile, spec['task'])
+                if spec['task'] in task.REVIEWS:
+                    import evidence
+                    program, metrics = evidence.infer(profile, spec['task'])
+                else:
+                    program, metrics = infer(profile, spec['task'])
             except BaseException as exc:
                 kind = re.search(r'^(?:incomplete response|Pi failed) \(([a-z_]+)\)', str(exc))
-                info = json.dumps({'failure': kind[1] if kind else type(exc).__name__})
+                info = json.dumps(getattr(exc, 'metrics', {'failure': kind[1] if kind else type(exc).__name__}))
                 with db:
                     db.execute("UPDATE trials SET status='interrupted',metrics=? WHERE id=?", (info, trial_id))
                 raise
@@ -244,6 +275,11 @@ def run_trials(trials, budget):
     if not 1 <= budget <= 4:
         raise ValueError('choose an explicit batch of 1 to 4 requests')
     trials = list(trials)
+    if any(spec['task'] in task.REVIEWS for _, spec in trials):
+        if budget != 1:
+            raise ValueError('review pilot: one new two-turn trial per invocation')
+        import evidence
+        print(evidence.check(), flush=True)
     for name in sorted({spec['task'] for _, spec in trials}):
         print(task.controls(name), flush=True)
     with exclusive(), closing(ledger()) as db:

@@ -13,29 +13,39 @@ import delegation
 import evidence
 import pair
 import task
-from profiles import PROFILES, RUNTIME, command, resolve, route, subscription, team_profile, team_environment
+from profiles import PROFILES, RUNTIME, command, resolve, route, subscription, team_profile, team_environment, variants
 
 
 def cli():
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog='pih', description='Role launcher and benchmark planner. Preview by default.')
-    parser.add_argument('entry', nargs='?', default='auto', help='auto, ROLE, check, compare ROLE, report or roles')
+    parser.add_argument('entry', nargs='?', default='auto', help='auto, ROLE, pair, check, compare ROLE, crosscheck, acknowledge, summary, report or roles')
     parser.add_argument('request', nargs='*')
     parser.add_argument('--model', help='alias or provider/model')
     parser.add_argument('--effort', choices=['low', 'medium', 'high', 'xhigh'])
     parser.add_argument('--package', action='append', default=[])
     compare = parser.add_mutually_exclusive_group()
     compare.add_argument('--against', help='second model')
+    compare.add_argument('--against-effort', choices=['low', 'medium', 'high', 'xhigh'])
+    compare.add_argument('--remove-package', help='second profile omits an enabled package')
+    compare.add_argument('--replace-package', metavar='OLD=NEW', help='swap one package in the second profile')
     compare.add_argument('--add-package', help='second profile has one additional package')
     parser.add_argument('--task', choices=sorted(task.TASKS))
     parser.add_argument('--repeats', default=1, type=int)
-    parser.add_argument('--execute', type=int, metavar='REQUESTS', help='explicit live one-shot batch, 1–4')
+    parser.add_argument('--execute', type=int, metavar='REQUESTS', help='live trial limit, 1–4; MCP review takes one two-turn trial')
     parser.add_argument('--team', action='store_true', help='opt-in read-only planning team (lead only)')
     parser.add_argument('--trusted', action='store_true', help='launch interactive Pi with host permissions')
     parser.add_argument('--continue', action='store_true', dest='resume', help='resume last explicit role here')
     args = parser.parse_args()
-    if args.execute is not None and args.entry != 'compare':
-        parser.error('--execute is for compare only')
+    changes = dict(model=args.against, effort=args.against_effort, add=args.add_package,
+                   remove=args.remove_package, replace=args.replace_package)
+    if args.entry != 'compare' and (args.execute is not None or args.task or args.repeats != 1
+                                    or any(c is not None for c in changes.values())):
+        parser.error('trial and comparison options require compare ROLE')
+    if args.entry == 'compare' and (args.team or args.trusted or args.resume):
+        parser.error('comparison does not launch or resume a trusted interactive session')
+    if not 1 <= args.repeats <= 20:
+        parser.error('choose 1–20 repetitions')
     if args.entry == 'crosscheck':
         if not 2 <= len(args.request) <= 9:
             parser.error('crosscheck TESTER_ID ENGINEER_ID [up to seven more Engineer IDs]')
@@ -49,9 +59,9 @@ def cli():
             bench.acknowledge(db, args.request[0])
         print('marked reviewed; not retried')
         return
-    if args.entry == 'report':
+    if args.entry in ('report', 'summary'):
         with closing(bench.ledger()) as db:
-            print(json.dumps(bench.report(db), indent=2))
+            print(json.dumps(bench.report(db) if args.entry == 'report' else bench.summary(db), indent=2))
         return
     if args.entry == 'pair':
         if any((args.team, args.resume, args.package, args.model, args.against, args.add_package,
@@ -84,18 +94,22 @@ def cli():
         if len(args.request) != 1:
             parser.error('compare requires one role')
         role = args.request[0]
-        profiles = [resolve(role, args.model, args.package, args.effort)]
-        if args.against or args.add_package:
-            packages = args.package + ([args.add_package] if args.add_package else [])
-            profiles.append(resolve(role, args.against or args.model, packages, args.effort))
-        names = [name for name in task.TASKS if task.role(name) == profiles[0]['role']]
+        profiles = variants(resolve(role, args.model, args.package, args.effort), **changes)
+        names = [name for name in task.TASKS if task.role(name) == profiles[0]['role']
+                 and (name not in task.REVIEWS or args.task is not None)]
         if args.task is not None:
             if args.task not in names:
                 parser.error('task requires ' + task.role(args.task))
             names = [args.task]
+        adapter = 'one-shot, no tools'
+        if args.task in task.REVIEWS:
+            if any(p['packages'] for p in profiles):
+                parser.error('MCP evidence checks do not allow package overrides')
+            adapter = 'MCP evidence, two turns, one read'
+            profiles = [dict(p, tools=evidence.NAMES) for p in profiles]
         if args.execute is None:
             print(json.dumps(dict(profiles=profiles, tasks=names, repeats=args.repeats,
-                                  adapter='one-shot, no tools'), indent=2))
+                                  adapter=adapter), indent=2))
             return
         if not names or any(PROFILES['packages'][k]['kind'] != 'prompt' for p in profiles for k in p['packages']):
             parser.error('no qualified live adapter for this role/package combination')
@@ -103,8 +117,6 @@ def cli():
                   for trial in bench.plan(profiles if i % 2 == 0 else profiles[::-1], args.repeats, name))
         bench.run_trials(trials, args.execute)
         return
-    if args.against or args.add_package:
-        parser.error('use compare ROLE to plan a pair')
     role = args.entry
     request = ' '.join(args.request)
     if role not in PROFILES['roles'] and role not in PROFILES['aliases'] and role != 'auto':

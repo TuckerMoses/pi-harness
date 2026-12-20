@@ -26,6 +26,26 @@ MUTANTS = {
 }
 
 
+# Matched clean/defective snapshots, with neutral case names. No diff, tester
+# results, implementation conversation or label is sent to the reviewer.
+REVIEWS = {'review-c1': 'transitive', 'review-c2': None, 'review-c3': 'feature_priority'}
+for case in REVIEWS:
+    TASKS[case] = dict(TASKS[CHANGELOG], role='reviewer')
+
+
+def review_source(name):
+    code = compute(Path(TASKS[CHANGELOG]['oracle']).read_bytes(), CHANGELOG)
+    if not code:
+        raise RuntimeError('reference not available')
+    key = REVIEWS[name]
+    if key:
+        before, after = MUTANTS[key]
+        if before not in code:
+            raise RuntimeError('incompatible upstream version')
+        code = code.replace(before, after, 1)
+    return code
+
+
 def role(name):
     return TASKS[name].get('role', 'engineer')
 
@@ -33,7 +53,11 @@ def role(name):
 def matches(answer, name):
     # Compare JSON with exact types (in particular, True is not an integer).
     try:
-        return json.dumps(json.loads(answer)) == json.dumps(FIXTURES[name]['expected'])
+        if name in REVIEWS:
+            expected = [REVIEWS[name]] if REVIEWS[name] else []
+        else:
+            expected = FIXTURES[name]['expected']
+        return json.dumps(json.loads(answer)) == json.dumps(expected)
     except (ValueError, RecursionError):
         return False
 
@@ -56,7 +80,7 @@ def limits():
 
 
 def compute(program, name=DEFAULT):
-    if name in FIXTURES or name == TESTER:
+    if name in FIXTURES or name in REVIEWS or name == TESTER:
         return program
     # No writable host mounts. Only return the bounded result file; nothing
     # created by the program (plugins, symlinks, etc.) reaches the grader.
@@ -114,8 +138,23 @@ def mutation_score(tests):
     return {'reference_pass': healthy, 'killed': killed, 'total': len(MUTANTS)}
 
 
+def review_metrics(output, name):
+    target = {REVIEWS[name]} if REVIEWS[name] else set()
+    try:
+        answers = json.loads(output)
+    except (ValueError, RecursionError):
+        answers = None
+    valid = (isinstance(answers, list) and all(isinstance(a, str) and a in MUTANTS for a in answers)
+             and answers == sorted(set(answers)))
+    found = set(answers) if valid else set()
+    return dict(valid=valid, hits=len(target & found), missed=len(target - found),
+                extra=len(found - target), clean=not target)
+
+
 def grade(output, name=DEFAULT, metrics=None):
-    if name in FIXTURES:
+    if name in REVIEWS and metrics is not None:
+        metrics['checklist'] = review_metrics(output, name)
+    if name in FIXTURES or name in REVIEWS:
         return matches(output, name)
     if name == TESTER:
         score = mutation_score(output)
@@ -126,6 +165,11 @@ def grade(output, name=DEFAULT, metrics=None):
 
 
 def controls(name):
+    if name in REVIEWS:
+        healthy = pytest_result(review_source(name), CHANGELOG) == 0
+        if healthy != (REVIEWS[name] is None):
+            raise RuntimeError('upstream tests disagree with reviewer label')
+        return f'{name}: upstream tests confirmed the blind label'
     if name == TESTER:
         if grade(b'def test_noop(): pass', name) or grade(b'def test_broken(): assert False', name):
             raise RuntimeError('non-discriminating test scored as a pass')
@@ -146,6 +190,18 @@ def controls(name):
 
 
 def prompt(name):
+    if name in REVIEWS:
+        return ('Read /evidence/changelog_gen.py once with mcp__evidence__read_text_file. '
+                'Then evaluate the CLI against ONLY the following checklist, assuming a conventional '
+                'tagged repository with well-formed subjects, unique commit messages, ordinary package '
+                'names, and one dependency per line. Return ONLY a JSON array of violated checklist IDs '
+                'in alphabetical order, or [] if correct. Do not include style or unrelated findings.\n'
+                'direct_patch: a fix increments patch by exactly one.\n'
+                'feature_priority: a direct feature increments minor and resets patch, and takes precedence '
+                'over dependency propagation.\n'
+                'transitive: patch bumps propagate to all indirect dependents in a chain.\n'
+                'dependency_heading: dependency-only entries in CHANGELOG.md use ### Dependencies.\n'
+                'root_notes: dependency-only updates add - [deps] update dependencies to release-notes.md.')
     if name in FIXTURES:
         return FIXTURES[name]['prompt']
     spec = TASKS[name]

@@ -7,7 +7,7 @@ from unittest.mock import patch
 import bench
 import delegation
 import task
-from profiles import command, resolve, route, subscription
+from profiles import command, resolve, route, subscription, variants
 
 
 class TestProfiles(unittest.TestCase):
@@ -44,6 +44,21 @@ class TestProfiles(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve('user', packages=['ponytail'])
         self.assertEqual(resolve('code', 'example/model-x')['model'], 'example/model-x')
+
+    def test_comparison_axes(self):
+        base = resolve('lead', packages=['nicobailon'])
+        alt = variants(base, replace='nicobailon=tintinweb')[1]
+        self.assertEqual(alt['packages'], ['tintinweb'])
+        self.assertNotIn('subagent', alt['tools'])
+        self.assertIn('Agent', alt['tools'])
+        self.assertEqual(variants(base, remove='nicobailon')[1], resolve('lead'))
+        self.assertEqual(variants(base, effort='medium')[1], dict(base, effort='medium'))
+        self.assertEqual(variants(base, model='fable')[1]['effort'], base['effort'])
+        self.assertEqual(base['packages'], ['nicobailon'])
+        for invalid in [dict(model='astra'), dict(model='sol', effort='low'), dict(add='tintinweb'),
+                        dict(remove='nosuch'), dict(replace='nicobailon=lsp')]:
+            with self.assertRaises(ValueError):
+                variants(base, **invalid)
 
     def test_no_paid_fallback(self):
         with self.assertRaises(ValueError):
@@ -91,6 +106,14 @@ class TestBench(unittest.TestCase):
                     bench.run(self.db, trials, 1)
             infer.assert_called_once_with(resolve('code'), 'jsonl-aggregator')
 
+    def test_checklist(self):
+        metric = task.review_metrics(b'["direct_patch", "transitive"]', 'review-c1')
+        self.assertEqual(metric, dict(valid=True, hits=1, missed=0, extra=1, clean=False))
+        self.assertTrue(task.grade(b'[]', 'review-c2'))
+        self.assertFalse(task.grade(b'[]', 'review-c3'))
+        self.assertFalse(task.review_metrics(b'[[1]]', 'review-c1')['valid'])
+        self.assertFalse(task.review_metrics(b'["unknown"]', 'review-c1')['valid'])
+
     def test_exact_controls(self):
         for name, fixture in task.FIXTURES.items():
             task.controls(name)
@@ -129,6 +152,7 @@ class TestBench(unittest.TestCase):
             bench.run(self.db, [first], 1)
             self.assertEqual(infer.call_count, 1)
             self.assertEqual(bench.report(self.db)[0]['metrics']['failure'], 'quota_or_limit')
+            self.assertEqual(bench.summary(self.db)['missing_usage'], 1)
             with self.assertRaises(ValueError):
                 bench.acknowledge(self.db, first[0])
         self.assertEqual(bench.error_category('model not supported by this account'), 'unsupported_model')

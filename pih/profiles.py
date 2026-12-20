@@ -61,6 +61,31 @@ def resolve(role, model=None, packages=(), effort=None):
                 tools=tools, prompt=spec['prompt'], children=spec.get('children', []))
 
 
+def variants(base, *, model=None, effort=None, add=None, remove=None, replace=None):
+    """Change a single axis without editing or activating the base profile."""
+    selected = [v for v in (model, effort, add, remove, replace) if v is not None]
+    if not selected:
+        return [base]
+    if len(selected) != 1 or not selected[0]:
+        raise ValueError('choose exactly one nonempty change')
+    packages = list(base['packages'])
+    if add:
+        packages.append(add)
+    if remove:
+        if remove not in packages:
+            raise ValueError('package to remove is not selected')
+        packages.remove(remove)
+    if replace:
+        old, sep, new = replace.partition('=')
+        if not sep or old not in packages or not new:
+            raise ValueError('replace an enabled package with OLD=NEW')
+        packages[packages.index(old)] = new
+    other = resolve(base['role'], model or base['model'], packages, effort or base['effort'])
+    if other == base:
+        raise ValueError('comparison must change the configuration')
+    return [base, other]
+
+
 def command(profile):
     provider, model = profile['model'].split('/', 1)
     cmd = [RUNTIME['pi'], *BASE, '--provider', provider, '--model', model,
