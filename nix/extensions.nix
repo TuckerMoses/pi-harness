@@ -69,6 +69,17 @@ in {
     tar xf "$maestro" -C "$out/node_modules/@nubl/maestro" --strip-components=1
     test -s "$out/pi-extension/subagents/index.ts"
   '';
+  # Scripted comparison only. No runtime dependencies outside Pi.
+  vcc = pkgs.runCommand "pi-vcc-0.13.1" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/@sting8k/pi-vcc/-/pi-vcc-0.13.1.tgz";
+      hash = "sha512-Uqn3wKZchhXTjKfObex2k9et2PL1DT7GYdDBHtrO8LqWOXd7pZoHxNmsalYUFxKLDCX/hwDzEC4Ja0Zs5wjC/A==";
+    };
+  } ''
+    mkdir "$out"
+    tar xf "$src" -C "$out" --strip-components=1
+    test -s "$out/index.ts"
+  '';
   recall = pkgs.runCommand "pi-compaction-recall-0.3.1" {
     src = pkgs.fetchurl {
       url = "https://registry.npmjs.org/pi-compaction-recall/-/pi-compaction-recall-0.3.1.tgz";

@@ -6,11 +6,12 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import permissions from '@permissions@';
+const context: {capture?: string; recovery?: string} = JSON.parse('@context@');
 
 const tag = 'pi-harness:role/v1';
 type Role = { role: string; model: string; models: string[]; effort: any; prompt: string; tools: string[]; children: string[] };
 
-export default function native(pi: ExtensionAPI) {
+export default async function native(pi: ExtensionAPI) {
   // Hash the generated file (including Nix pins), not the mutable Home Manager symlink name.
   const policy = createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex');
   const panes = '@backend@' === 'herdr';
@@ -57,6 +58,10 @@ export default function native(pi: ExtensionAPI) {
       }));
       if (result.error) throw Error(result.error);
       const spec: Role = result;
+      if (!child) {
+        if (context.recovery) spec.tools.push('recall');
+        if (context.capture && spec.tools.includes('bash')) spec.tools.push('output_page');
+      }
       for (const id of spec.models) {
         const [provider, modelId] = id.split('/');
         const model = ctx.modelRegistry.find(provider, modelId);
@@ -131,5 +136,9 @@ export default function native(pi: ExtensionAPI) {
     }
   });
   permissions(pi);
+  if (!child) {
+    if (context.recovery) (await import(context.recovery)).default(pi);
+    if (context.capture) (await import(context.capture)).default(pi);
+  }
   ready = true;
 }

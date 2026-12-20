@@ -20,6 +20,10 @@
       pih = import ./nix/runtime.nix runtime;
       native = import ./nix/native.nix { inherit pkgs extensions; runtime = pih.runtime; };
       pih-work = import ./nix/runtime.nix (runtime // { inherit preview; });
+      baseline = { capture = true; recovery = true; };
+      baselineProject = import ./nix/team.nix (baseline // { inherit pkgs extensions; project = true; });
+      baselineRuntime = import ./nix/runtime.nix (runtime // { project = baselineProject; });
+      nativeBaseline = import ./nix/native.nix (baseline // { inherit pkgs extensions; runtime = baselineRuntime.runtime; });
     in {
       homeManagerModules.default = import ./nix/home.nix { inherit runtime preview; };
       checks.${system} = {
@@ -27,6 +31,7 @@
         export HOME="$TMPDIR/home" PYTHONPATH=${./pih}
         mkdir -p "$HOME"
         export PIH_RUNTIME=${pih.runtime} TEST_NATIVE=${native} TEST_LOW=${./extensions/low-verbosity.ts}
+        export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.btw-pi}/extensions/btw.ts
         export JOURNEY_LIB=${./pih} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
         export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver

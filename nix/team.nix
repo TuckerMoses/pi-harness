@@ -1,6 +1,6 @@
 # Generate a separate agent directory from the same role registry as the CLI.
 # No symlinks to stock provider logins. Only explicitly trusted interactive work.
-{ pkgs, extensions, project ? false, references ? {}, frontendDesign ? null, panes ? false }:
+{ pkgs, extensions, project ? false, references ? {}, frontendDesign ? null, panes ? false, capture ? false, recovery ? false }:
 let
   inherit (pkgs) lib;
   profiles = builtins.fromJSON (builtins.readFile ../pih/profiles.json);
@@ -117,7 +117,9 @@ let
       write = if project then "allow" else "ask";
       subagent = "ask";
       bg_wait = "allow";
-    } // lib.optionalAttrs panes {
+    } // lib.optionalAttrs capture { output_page = "allow"; }
+      // lib.optionalAttrs recovery { recall = "allow"; }
+      // lib.optionalAttrs panes {
       subagent_done = "allow";
       caller_ping = "allow";
     };

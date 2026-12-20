@@ -24,12 +24,12 @@ class Local(Probe):
         self.respond(req, call, 'RESULT-' + req['model'])
 
 
-def stage(home, port, approved=False):
+def stage(home, port, approved=False, baseline=False):
     agent = home / '.pi/agent'
     ext = agent / 'extensions/pi-harness'
     ext.mkdir(parents=True)
     policy = home / 'fixture-policy'
-    shutil.copytree(RUNTIME['project'], policy)
+    shutil.copytree(os.environ['TEST_BASELINE_PROJECT'] if baseline else RUNTIME['project'], policy)
     for file in [policy, *policy.rglob('*')]:
         file.chmod(0o700 if file.is_dir() else 0o600)
     for name in ['agents', 'extensions/subagent', 'extensions/pi-permission-system']:
@@ -47,7 +47,7 @@ def stage(home, port, approved=False):
                    for ident in ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna']],
     }}}))
     # Only the disposable copy allows loopback models.json and fixture key instead of OAuth.
-    source = (Path(os.environ['TEST_NATIVE']) / 'index.ts').read_text()
+    source = (Path(os.environ['TEST_BASELINE' if baseline else 'TEST_NATIVE']) / 'index.ts').read_text()
     lookup = source.split("execFileSync('")[1].split("'")[0]
     code = Path(lookup).read_text()
     orig = Path(code.split()[-1])
@@ -78,12 +78,13 @@ class Native(unittest.TestCase):
         self.s.history = self.s.requests
         threading.Thread(target=self.s.serve_forever, daemon=True).start()
         self.addCleanup(self.s.shutdown)
-        self.agent = stage(self.home, self.s.server_port, approved=True)
+        self.agent = stage(self.home, self.s.server_port, approved=True,
+                           baseline=self._testMethodName == 'test_context_baseline')
 
     def pi(self, *args, prompt='review the parser', deny=False):
         before = len(self.s.requests)
         proc = subprocess.run([RUNTIME['pi'], '--mode', 'json', *args, '--', prompt],
-                              env=dict(HOME=str(self.home), PATH=os.environ['PATH'], PI_OFFLINE='1'),
+                              env=dict(HOME=str(self.home), TMPDIR=str(self.home), PATH=os.environ['PATH'], PI_OFFLINE='1'),
                               cwd=self.work, capture_output=True, stdin=subprocess.DEVNULL, timeout=40)
         self.assertEqual(proc.returncode, 0, (proc.stderr[:900], proc.stdout[-450:]))
         self.assertEqual(len(self.s.requests) == before, deny, (proc.stderr[:900], proc.stdout[-450:]))
@@ -95,6 +96,56 @@ class Native(unittest.TestCase):
     def session(self):
         [path] = [p for p in (self.agent / 'sessions').rglob('*.jsonl') if 'pi-harness:role/v1' in p.read_text()]
         return str(path)
+
+    def test_context_baseline(self):
+        def last():
+            return str(self.s.requests[-1]['messages'][-1])
+
+        self.s.jobs = [('bash', {'command': 'touch denied'})]
+        first = self.pi('--role', 'lead')
+        self.assertTrue({'output_page', 'recall', 'bash'} <= {t['function']['name'] for t in first['tools']})
+        self.assertIn('permission', last().lower())
+        self.assertFalse((self.work / 'denied').exists())
+        # Grant only in the disposable policy. The real baseline requires approval.
+        config = self.agent / 'extensions/pi-permission-system/config.json'
+        policy = json.loads(config.read_text())
+        policy['permission']['bash'] = 'allow'
+        config.write_text(json.dumps(policy))
+        (self.work / 'big').write_text('line\n' * 9000 + 'MIDDLE729\n' + 'line\n' * 9000)
+        session = self.session()
+        self.s.jobs = [('bash', {'command': 'cat big; exit 7'})]
+        self.pi('--session', session)
+        self.assertIn('exit 7;', last())
+        self.assertNotIn('MIDDLE729', last())
+        handle = last().split('output_page id=')[1][:16]
+        page = ('output_page', {'id': handle, 'terms': ['middle']})
+        (self.work / 'big').unlink()
+        # Synthetic retain-none cut. The receipt must remain searchable,
+        # and the original must survive a restart independently of the input.
+        tail = json.loads(Path(session).read_text().splitlines()[-1])
+        with Path(session).open('a') as f:
+            f.write(json.dumps(dict(type='compaction', id='cef0343a', firstKeptEntryId='cef0343a',
+                                    tokensBefore=90000, summary='No details.', parentId=tail['id'],
+                                    timestamp=tail['timestamp'])) + '\n')
+        self.s.jobs = [('recall', {'query': 'exit 7'}), page]
+        self.pi('--session', session)
+        self.assertIn(handle, str(self.s.requests[-2]['messages'][-1]))
+        self.assertIn('MIDDLE729', last())
+        self.s.jobs = [page]
+        self.pi('--role', 'lead')
+        self.assertIn('Output unavailable', last())
+        [spill] = self.home.glob('pi-bash-*.log')
+        spill.write_text('CHANGED729')
+        self.s.jobs = [page, ('recall', {'query': 'middle'})]
+        self.pi('--session', session)
+        self.assertIn('Output unavailable', str(self.s.requests[-2]['messages'][-1]))
+        self.assertIn('No matches', last())
+        spill.unlink()
+        self.s.jobs = [page]
+        self.pi('--session', session)
+        self.assertIn('Output unavailable', last())
+        review = self.pi('--role', 'review')
+        self.assertEqual({t['function']['name'] for t in review['tools']}, {'read', 'grep', 'find', 'ls', 'recall'})
 
     def test_review_restore_and_mismatch(self):
         first = self.pi()

@@ -12,10 +12,11 @@ let
   frontendDesign = if cfg.project.frontendDesign == null then null else document cfg.project.frontendDesign;
   team = import ./team.nix { inherit pkgs extensions references; };
   panes = cfg.native.backend == "herdr";
-  project = import ./team.nix { inherit pkgs extensions references frontendDesign panes; project = true; };
+  inherit (cfg.native) capture recovery;
+  project = import ./team.nix { inherit pkgs extensions references frontendDesign panes capture recovery; project = true; };
   pih = import ./runtime.nix (runtime // { inherit team project frontendDesign; }
     // lib.optionalAttrs cfg.browser.enable { inherit preview; });
-  native = import ./native.nix { inherit pkgs extensions panes; runtime = pih.runtime; };
+  native = import ./native.nix { inherit pkgs extensions panes capture recovery; runtime = pih.runtime; };
   referenceList = lib.optionalString (references != {}) (''
 
       Read these documents with the read tool when called for by the instructions above:
@@ -38,6 +39,8 @@ in {
       description = "Advisory Claude usage thresholds in percent. Does not enable inference.";
     };
     native.enable = lib.mkEnableOption "managed roles and automatic routing in ordinary Pi (requires reviewed settings)";
+    native.capture = lib.mkEnableOption "bounded previews and branch-local paging for oversized native results in direct shell roles";
+    native.recovery = lib.mkEnableOption "branch-local reminders and recall after ordinary Pi compaction";
     native.backend = lib.mkOption {
       type = lib.types.enum [ "portable" "herdr" ];
       default = "portable";
@@ -76,6 +79,9 @@ in {
     } {
       assertion = !(cfg.team.enable || cfg.project.enable) || cfg.team.instructions != "";
       message = "Managed profiles require explicit shared instructions via team.instructions.";
+    } {
+      assertion = !(capture || recovery) || cfg.native.enable;
+      message = "Capture and recovery require native roles.";
     } {
       assertion = !panes || (cfg.native.enable && !cfg.project.enable);
       message = "Herdr requires native roles without the legacy project profile.";

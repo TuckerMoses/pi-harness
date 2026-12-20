@@ -11,6 +11,8 @@ programs.pi-harness = {
   enable = true;                    # also provides pih for trials and admin
   native.enable = true;
   native.backend = "portable";      # or "herdr" on a compatible machine
+  native.capture = true;            # optional; preview noisy native results
+  native.recovery = true;           # optional; current-branch history after compaction
   lowVerbosity = true;              # optional; reasoning effort is independent
   btw.enable = true;                # optional; auto-load /btw in ordinary Pi
 };
@@ -50,9 +52,11 @@ Writer roles can edit without confirmation per file. Shell and model-requested d
 
 ## Long sessions and noisy commands
 
-The [benchmark decision](benchmarks/README.md#general-output-reduction-and-recall-2026-12-20) is native Pi compaction plus branch-local Compaction Recall, with native capture and search for tool output. Recall is selected for integration, **not loaded by this module yet**. Don't rely on being able to search old tool-result bodies via conversation recall. Keep authoritative decisions in the repository and check for later corrections.
+[Baseline measurements](benchmarks/README.md#automatic-output-and-recovery-baseline) support two independent options in the native extension. Both default off. Changing either changes the managed policy: start a new session. Neither module makes model requests, installs an index, rewrites earlier transcript entries or loads in delegated workers. Pi's usual summary requests and ordinary follow-up turns still cost capacity.
 
-For any high-volume command, use the normal approval path. Save both streams privately **before** Pi can clip output, preserve each command's exit status, then return a short preview, match count and a handle to the original. Refine by literal, path, range or surrounding lines. A preview is not a complete result: if matches overflow the budget, narrow the query or page through them. If no matches explain a failure, inspect the tail and stderr. Use a runner's structured output when convenient, not as a requirement. Keep logs outside Git, restrict them to the authorized job, and remove them when done. Do not give shell-equivalent tools to read-only or shell-less workers.
+- **Capture** (direct roles with Bash): the ordinary approved `bash` invocation needs no wrapper. Above 16 KiB, show a bounded preview with exit status, first and last text and sampled diagnostics. `output_page` searches the combined streams by literal terms or pages by zero-based UTF-16 offset. A search returns total non-overlapping matches and a continuation when needed. An omitted match is not evidence of success. Shell sequencing can still mask earlier failures. Unranged text `read`, `grep`, `find`, `ls` get the same treatment for the result Pi returned, **not** the entire underlying file. Explicit offset/limit requests, nested tools, denials, aborts, images and direct `!` commands are not filtered.
+- **Storage:** smaller originals are retained in session result details, including in transcript exports. Native Bash spills stay in Pi's private temporary files; the session records the path and digest. Only an unedited receipt on the active branch with the original tool enabled can page it. Missing or changed files fail visibly. Non-private, oversized (>16 MiB), failed or unsupported spills fall back to Pi's normal result, not a fabricated full copy. Treat transcripts and temp files as sensitive. A receipt is not a permanent archive.
+- **Recovery** (direct roles): Pi still compacts normally. Up to 6,000 characters of earlier user text including labels are projected in order. Above that, a warning and bounded keyword matches from the latest 256 folded user entries replace full replay. `recall` searches compacted user and assistant text, inspection results and Bash previews by literal on the current branch. To recover hidden output, find its `output_page` receipt first. No thinking blocks, custom entries, sibling search or context-edited originals. Forked histories can include shared ancestors. A reminder can omit a correction or repeat revoked instructions: verify current authority against the [repository record](MEMORY.md).
 
 ## Side questions
 

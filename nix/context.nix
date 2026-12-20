@@ -20,11 +20,17 @@ in pkgs.writeShellScriptBin "context-lab" ''
   export PIH_RUNTIME=${pih.runtime} PYTHONPATH=${../pih}:${cb}/src TIKTOKEN_CACHE_DIR=${cb}/encoding
   export CB_REV=${rev} TODO_SOURCE=${../extensions/todo-compact.ts}
   export LIVE_COMPACT=${extensions.live-compact}/src/extension.js BILLION=${extensions.billion}/dist/agent/billion-context.js
-  if [ "''${1:-}" = --general ]; then
-    shift
+  if [ "''${1:-}" = --general ] || [ "''${1:-}" = --baseline ]; then
     export CONTEXT_SOURCE=${extensions.context}/pi/index.js RECALL_SOURCE=${extensions.recall}/src/index.ts
     export TEST_PYTEST=${pkgs.python3Packages.pytest}/bin/pytest TEST_NODE=${pkgs.nodejs_24}/bin/node
     export TEST_CC=${pkgs.stdenv.cc}/bin/cc TEST_GIT=${pkgs.gitMinimal}/bin/git
+    if [ "$1" = --baseline ]; then
+      [ "$#" = 1 ] || { echo 'The scripted baseline takes no other arguments.' >&2; exit 2; }
+      export RECOVERY_SOURCE=${../extensions/recovery.ts} CAPTURE_SOURCE=${../extensions/capture.ts}
+      export VCC_SOURCE=${extensions.vcc}/index.ts
+      exec ${python}/bin/python3 -Bs ${../benchmarks}/baseline.py
+    fi
+    shift
     exec ${python}/bin/python3 -Bs ${../benchmarks}/general.py "$@"
   fi
   if [ "''${1:-}" = --triage ] || [ "''${1:-}" = --recall ]; then

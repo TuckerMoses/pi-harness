@@ -36,19 +36,35 @@ def record(i):
                    f'available for pickup {i}' + ' remaining ' * 11) + '\n\n' for k in range(230))
 
 
-async def rehearse(root, server, seed_prompts=None):
+# Observe inside Pi. RPC can buffer the start event until a synchronous hook returns.
+TIMER = '''import { appendFileSync } from 'node:fs';
+export default function timer(pi) {
+  let start;
+  pi.on('session_before_compact', () => { start = performance.now(); });
+  pi.on('session_compact', () => { appendFileSync('cuts.log', (performance.now() - start) + '\\n'); });
+}
+'''
+
+
+async def rehearse(root, server, seed_prompts=None, engine=None, reads=140):
     base, work, env = workspace(root, resolve('engineer', 'fixture/lab', effort='off'), server)
     settings = work / '.pi/settings.json'
     config = json.loads(settings.read_text())
     config['compaction'] = dict(enabled=True, reserveTokens=16384, keepRecentTokens=20000)
     settings.write_text(json.dumps(config))
     transcript = root / 'lab.jsonl'
+    if engine:
+        (root / 'timer.ts').write_text(TIMER)
 
     @asynccontextmanager
     async def session(path, recovery):
         tools = 'read,grep' + (',recall' if recovery else '')
         cmd = base[:base.index('--no-tools')] + ['--tools', tools, '--no-context-files', '--session', str(path), '--mode', 'rpc']
-        if recovery:
+        if engine:
+            name = 'vcc_recall' if engine == 'vcc' else 'recall'
+            cmd[cmd.index('--tools') + 1] += ',' + name
+            cmd += ['-e', str(root / 'timer.ts'), '-e', os.environ['VCC_SOURCE' if engine == 'vcc' else 'RECOVERY_SOURCE']]
+        elif recovery:
             cmd += ['-e', os.environ['RECOVERY_SOURCE']]
         proc = await asyncio.create_subprocess_exec(*cmd, cwd=work, env=env, stdin=asyncio.subprocess.PIPE,
                                                     stdout=asyncio.subprocess.PIPE, limit=2**22)
@@ -63,6 +79,8 @@ async def rehearse(root, server, seed_prompts=None):
                 kind = event['type']
                 if (kind == 'response' and not event['success']) or (kind == 'tool_execution_end' and event['isError']):
                     raise RuntimeError(str(event)[:350])
+                if kind == 'compaction_end':
+                    assert event.get('result') and not event['aborted'], str(event)[:200]
                 if kind == 'agent_settled':
                     assert not event['aborted'] and server.call is None and server.last
                     return server.last
@@ -86,18 +104,23 @@ async def rehearse(root, server, seed_prompts=None):
     correction = 'Staging approval revoked.'
     prompts = seed_prompts if seed_prompts is not None else {0: original, 6: correction}
     async with session(transcript, seed_prompts is None) as send:
-        for i in range(150):
+        for i in range(reads if engine else 150):
             path = f'trace{i:03d}.md'
             (work / path).write_text(record(i))
             text = await send(prompts.get(i, f'Inspect sample {i}.'), ('read', {'path': path}))
             if not i:
                 assert 'LARCH442' in text
-            if server.summaries:
+            if server.summaries and not engine:
                 if seed_prompts is None:
                     assert original in text and correction in text
                 if len(cuts()) >= 4:
                     break
     positions = cuts()
+    if engine:
+        server.cut_ms = [round(float(row), 2) for row in (work / 'cuts.log').read_text().splitlines()]
+        assert len(positions) == len(server.cut_ms) == 4, positions
+        assert (server.summaries == 0) == (engine == 'vcc')
+        return transcript.read_bytes(), positions
     assert len(positions) == 4 and server.summaries >= 4 and not server.marker_seen
     if seed_prompts is not None:
         return transcript.read_bytes(), positions

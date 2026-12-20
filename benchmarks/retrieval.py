@@ -45,6 +45,14 @@ def probe(server, prompt, calls, plugin='stock', transcript=None, files=None, ex
             path.write_bytes(json.dumps({**json.loads(header), 'cwd': str(work)}).encode() + b'\n' + rest)
         tools = ['read', 'grep'] if transcript else ['bash', 'grep']
         args = []
+        if plugin in ('capture', 'combined'):
+            tools += ['output_page']
+            if plugin == 'combined' and 'read' not in tools:
+                tools.append('read')
+            args += ['-e', os.environ['CAPTURE_SOURCE']]
+        if plugin in ('local', 'combined', 'vcc'):
+            tools += ['vcc_recall' if plugin == 'vcc' else 'recall']
+            args += ['-e', os.environ['VCC_SOURCE' if plugin == 'vcc' else 'RECOVERY_SOURCE']]
         if plugin in ('context', 'both', 'execute'):
             if plugin == 'execute':
                 # Fixed benchmark commands only. Both execution tools are shell-equivalent.
@@ -78,6 +86,8 @@ def probe(server, prompt, calls, plugin='stock', transcript=None, files=None, ex
         assert len(errors) == len(calls), errors
         outputs = [content(req['messages'][-1]) for req in history[1:]]
         initial = content(history[0]['messages'][-1])
+        if plugin in ('local', 'vcc', 'combined'):
+            initial = '\n'.join(content(m) for m in history[0]['messages'])
         usage = [sum(count_tokens(content(m)) for m in req['messages']) + count_tokens(json.dumps(req['tools']))
                  for req in history]
         return initial, outputs, dict(errors=errors, tool_tokens=sum(map(count_tokens, outputs)),

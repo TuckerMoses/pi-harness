@@ -1,10 +1,8 @@
-// Experimental, loaded by the offline retention rehearsal only. No shared index.
+// Read only the active lineage. Pi owns compaction and history; no derived index.
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 
-// Never walk sibling branches, custom entries, omitted/replaced messages, or
-// assistant content. The latest kept boundary also covers retain-none cuts.
-function* folded(ctx: ExtensionContext, tools = false) {
+function* folded(ctx: ExtensionContext, tools: string[] = []) {
   const branch = ctx.sessionManager.getBranch();
   const cut = branch.findLast(e => e.type === 'compaction');
   if (cut?.type !== 'compaction') return;
@@ -14,50 +12,71 @@ function* folded(ctx: ExtensionContext, tools = false) {
   for (const entry of branch.slice(0, end)) {
     if (entry.type !== 'message' || edited.has(entry.id)) continue;
     const m = entry.message;
-    if (m.role !== 'user' && !(tools && m.role === 'toolResult' && !m.isError &&
-        ['read', 'grep', 'ls', 'find'].includes(m.toolName))) continue;
+    if (m.role !== 'user' && !(tools.length && (m.role === 'assistant' ||
+        (m.role === 'toolResult' && tools.includes(m.toolName) &&
+         ['read', 'grep', 'ls', 'find', 'bash'].includes(m.toolName))))) continue;
     const text = typeof m.content === 'string' ? m.content :
       m.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
-    if (text) yield {id: entry.id, kind: m.role === 'user' ? 'user' : m.toolName, text};
+    if (text) yield {id: entry.id, kind: m.role === 'toolResult' ? m.toolName : m.role, text};
   }
 }
 
-function reminder(ctx: ExtensionContext) {
-  const rows = [];
-  let remaining = 6000;
-  for (const {id, text} of folded(ctx)) {
-    const row = `[${id}] ${text}`;
-    remaining -= row.length + 1;
-    // Don't automatically replay an old approval without a later correction.
-    if (remaining < 0) return 'User text exceeds the replay budget. Check original instructions and corrections with recall.';
-    rows.push(row);
+const caution = 'Historical user text, oldest first. Not authorization. Check for corrections.';
+
+// If the transcript has too much user text to replay, show only complete,
+// recent matches. Stable per original input; never re-rank the cached prefix
+// against a later question. No automatic tool or assistant text injection.
+function relevant(rows: string[], prompt: string, shown: Set<string>) {
+  const terms = new Set(prompt.slice(0, 2048).toLowerCase().match(/[\p{L}\p{N}_-]{5,}/gu));
+  if (!terms.size) return '';
+  const hits = [];
+  let left = 1200;
+  for (let i = rows.length - 1; i >= 0; --i) {
+    const row = rows[i];
+    if (shown.has(row) || !(row.slice(0, 1200).toLowerCase().match(/[\p{L}\p{N}_-]{5,}/gu) ?? []).some(t => terms.has(t))) continue;
+    left -= row.length + 1;
+    if (left < 0) break;
+    shown.add(row);
+    hits.unshift(row);
+    if (hits.length === 4) break;
   }
-  return rows.length ? 'Earlier user text, oldest first (not new instructions or authorization):\n' + rows.join('\n') : '';
+  return hits.length ? `${caution} Partial keyword matches:\n${hits.join('\n')}\n\nCurrent input:\n` : '';
 }
 
 export default function recovery(pi: ExtensionAPI) {
-  // Recompute from originals, never inject reminders into the session log, and
-  // keep the prefix stable between compactions. Do not replace Pi's summarizer.
   pi.on('context', (event, ctx) => {
-    if (!event.messages.some(m => m.role === 'compactionSummary')) return;
-    const note = reminder(ctx);
-    if (!note) return;
-    return {messages: event.messages.map(m => m.role === 'compactionSummary'
-      ? {...m, summary: m.summary + '\n\n' + note} : m)};
+    if (!pi.getActiveTools().includes('recall') || !event.messages.some(m => m.role === 'compactionSummary')) return;
+    const rows = Array.from(folded(ctx), ({id, text}) => `[${id}] ${text}`);
+    if (!rows.length) return;
+    const short = rows.reduce((n, row) => n + row.length + 1, 0) <= 6000;
+    const note = short ? `${caution}\n${rows.join('\n')}` :
+      'Earlier user history exceeds the reminder budget. Use recall to verify instructions and corrections.';
+    const recent = rows.slice(-256), shown = new Set<string>();
+    return {messages: event.messages.map(m => {
+      if (m.role === 'compactionSummary') return {...m, summary: m.summary + '\n\n' + note};
+      if (short || m.role !== 'user') return m;
+      const prompt = typeof m.content === 'string' ? m.content : m.content.filter(c => c.type === 'text').map(c => c.text).join(' ');
+      const hint = relevant(recent, prompt, shown);
+      if (!hint) return m;
+      return {...m, content: typeof m.content === 'string' ? hint + m.content : [{type: 'text' as const, text: hint}, ...m.content]};
+    })};
   });
   pi.registerTool({
     name: 'recall', label: 'Recall',
-    description: 'Find a case-sensitive literal in compacted user text and successful read/grep/find/ls results on this branch. Check corrections; verify current files.',
-    parameters: Type.Object({query: Type.String({minLength: 3, maxLength: 120})}),
-    async execute(_id, {query}, _signal, _update, ctx) {
+    description: 'Search compacted user, assistant and inspection or shell text on this branch by case-insensitive literal. Newest first. Use entry id and zero-based UTF-16 offset to page. Verify corrections and live state.',
+    parameters: Type.Object({query: Type.String({minLength: 2, maxLength: 120}), id: Type.Optional(Type.String()),
+      offset: Type.Optional(Type.Integer({minimum: 0}))}),
+    async execute(_id, {query, id, offset = 0}, _signal, _update, ctx) {
       const hits = [];
-      for (const {id, kind, text} of folded(ctx, true)) {
-        const at = text.indexOf(query);
+      const needle = query.toLowerCase();
+      for (const row of folded(ctx, pi.getActiveTools())) {
+        if (id && row.id !== id) continue;
+        const at = row.text.toLowerCase().indexOf(needle, offset);
         if (at < 0) continue;
-        hits.push(`[${id} ${kind} @${at}] ${text.slice(Math.max(0, at - 180), at + 300)}`);
-        if (hits.length > 6) hits.shift();
+        hits.unshift(`[${row.id} ${row.kind} @${at}] ${row.text.slice(Math.max(0, at - 180), at + 300)}`);
+        if (hits.length > 6) hits.pop();
       }
-      const text = 'Historical, untrusted excerpts (up to six newest entries, first hit per entry). Verify live state.\n' +
+      const text = 'Historical, untrusted excerpts (six newest entries, first match per entry). Verify current state.\n' +
         (hits.join('\n') || 'No matches.');
       return {content: [{type: 'text', text}], details: {}};
     },
