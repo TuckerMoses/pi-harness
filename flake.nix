@@ -36,6 +36,10 @@
       };
       packages.${system} = extensions // {
         inherit pi bridge pih team;
+        browser-user = import ./nix/browser.nix { inherit pkgs pi; profile = "user"; };
+        browser-frontend = import ./nix/browser.nix { inherit pkgs pi; profile = "frontend"; };
+        browser-smoke = import ./nix/browser.nix { inherit pkgs pi; };
+        browser-control = import ./nix/browser.nix { inherit pkgs pi; control = true; };
         default = pih;
       };
     };

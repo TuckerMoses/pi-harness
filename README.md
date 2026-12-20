@@ -42,6 +42,10 @@ pih --trusted --team lead 'Trace the API consumers and propose a migration'
 
 `--team` is a separate, supervised planning pilot, **not** a sandbox. Use only trusted workspaces. The profile pins the Nicobailon plugin, proposes a maximum of two concurrent workers and eight launches per session, disables automatic schedules, restricts child definitions to inspection tools and asks for delegation approval. The package can still interpret project state; approve only a named local worker, fresh context, expected model, workspace and tool scope. Reject all overrides. For a running async worker, open `/subagents-fleet`, select a child and press `s` to steer it directly. No Intercom connection or nested User in the live profile yet. `--trusted front` remains a separate host editing session, not a browser.
 
+## Isolated browser smoke
+
+[Browser smoke and independent control](browser/README.md) are opt-in Nix packages, not a role capability. They exercise one invented page in a private network namespace and return a PNG. No model, account, desktop session, project server or arbitrary URL is involved. Neither package is in the default launcher or its checks.
+
 ## Direct peer pilot
 
 `pih pair 'Agree how the checkout should display prices'` previews a fixed Frontend → Engineer → Frontend exchange. With `--trusted`, supply **non-sensitive** backend evidence and explicitly approve each request. Two fresh, tool-free Pi RPC processes exchange only the response text, without lead inference. The frontend keeps its own context. Backend evidence is not automatically forwarded, but an answer can repeat it. No project files, instructions, automatic retries, attachments, nested workers or background queue. This is a separate discussion, not chat inside `--team`. The operator sees each reply and its reported usage; the discussion is not stored as a benchmark. Don't put secrets in the command line or exchange.
