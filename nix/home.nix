@@ -44,15 +44,16 @@ in {
     native.router = lib.mkOption {
       type = lib.types.enum [ "local" "gemini" "openai" ];
       default = "local";
-      description = "First-prompt routing: local rules or one external Decisions request with a separate private key.";
+      description = "Local rules or external Decisions on each unresolved user turn, including recent intent, with a separate private key.";
     };
     native.backend = lib.mkOption {
       type = lib.types.enum [ "portable" "herdr" ];
       default = "portable";
       description = "Select exactly one delegation host. Herdr is an experimental, operator-specific option.";
     };
-    btw.enable = lib.mkEnableOption "auto-load /btw for isolated side questions on supported OpenAI subscription models";
+    btw.enable = lib.mkEnableOption "load pi-btw for contextual tool-free side threads on OpenAI subscription models";
     lowVerbosity = lib.mkEnableOption "concise replies without reducing reasoning effort";
+    foldReads = lib.mkEnableOption "fold consecutive successful text inspections in the Pi TUI";
     browser.enable = lib.mkEnableOption "pi-bench with isolated public static demo review in Chromium (x86_64 Linux)";
     team.references = lib.mkOption {
       type = lib.types.attrsOf lib.types.path;
@@ -82,7 +83,10 @@ in {
       message = "Herdr requires native roles.";
     }];
     home.file = lib.optionalAttrs cfg.btw.enable {
-        ".pi/agent/extensions/btw.ts".source = "${extensions.btw-pi}/extensions/btw.ts";
+        ".pi/agent/extensions/pi-btw".source = extensions.pi-btw;
+      }
+      // lib.optionalAttrs cfg.foldReads {
+        ".pi/agent/extensions/fold-reads.ts".source = ../extensions/fold-reads.ts;
       }
       // lib.optionalAttrs cfg.lowVerbosity {
         ".pi/agent/extensions/low-verbosity.ts".source = ../extensions/low-verbosity.ts;

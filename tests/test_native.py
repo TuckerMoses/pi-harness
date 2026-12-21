@@ -23,7 +23,7 @@ class Local(Probe):
         call = None
         if self.server.jobs and req['model'] == 'gpt-6.3-astra':
             call = self.server.jobs.pop(0)
-        self.respond(req, call, 'RESULT-' + req['model'])
+        self.respond(req, call, getattr(self.server, 'answer', 'RESULT-' + req['model']))
 
 
 def stage(home, port, approved=False, baseline=False, fable=False, decisions=False):
@@ -213,7 +213,7 @@ globalThis.fetch = (url, init) => {{
 
     def test_decisions_no_fallback(self):
         key = self.router()
-        self.choices = ['user', 'uncertain', 'clarify', 'malformed', 401, 429, 'timeout']
+        self.choices = ['user', 'malformed', 401, 429, 'timeout']
         for count in range(1, len(self.choices) + 1):
             self.pi(deny=True)
             self.assertEqual(len(self.calls), count)
@@ -229,7 +229,67 @@ globalThis.fetch = (url, init) => {{
         key.unlink()
         self.pi(deny=True)
         self.pi('--role', 'scout')
-        self.assertEqual(len(self.calls), 7)
+        self.assertEqual(len(self.calls), 5)
+
+    def test_decisions_provisional(self):
+        self.router()
+        self.choices = ['clarify', 'uncertain', 'general', 'frontend']
+        self.s.answer = 'What are you building?'
+        first = self.pi(prompt='help with this')
+        path = self.session()
+        self.s.answer = 'SENSITIVE unrelated response'
+        second = self.pi('--session', path, prompt='a recipe manager')
+        third = self.pi('--session', path, prompt='which part first?')
+        for req in [first, second, third]:
+            self.assertEqual({t['function']['name'] for t in req['tools']}, {'read', 'ls', 'grep', 'find'})
+            self.assertEqual(req['model'], 'gpt-6.2-sol')
+        front = self.pi('--session', path, prompt='build the UI')
+        again = self.pi('--session', path, prompt='audit this instead')
+        for req in [front, again]:
+            self.assertEqual(req['model'], 'gpt-6.3-astra')
+            self.assertIn(resolve('frontend')['prompt'], str(req))
+            self.assertIn('write', {t['function']['name'] for t in req['tools']})
+            self.assertIn('a recipe manager', str(req))
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(json.loads(self.calls[-1][3]['input']), {
+            'prior': [{'user': 'help with this', 'clarification': 'What are you building?'},
+                      {'user': 'a recipe manager'}, {'user': 'which part first?'}], 'prompt': 'build the UI'})
+        self.pi('--session', path, '--role', 'reviewer', deny=True)
+
+    def test_decisions_evidence_and_failure(self):
+        self.router()
+        self.choices = ['general', 'clarify', 429]
+        (self.work / 'file').write_text('PRIVATE_EVIDENCE')
+        self.s.jobs = [('read', {'path': 'file'})]
+        self.s.answer = 'Should we publish confidential evidence?'
+        self.pi('--model', 'astra', prompt='give me advice')
+        self.assertIn('PRIVATE_EVIDENCE', str(self.s.requests[-1]))
+        path = self.session()
+        self.pi('--session', path, prompt='not yet')
+        self.pi('--session', path, prompt='start building', deny=True)
+        self.assertEqual(json.loads(self.calls[-1][3]['input']), {
+            'prior': [{'user': 'give me advice'}, {'user': 'not yet'}], 'prompt': 'start building'})
+        self.assertNotIn('PRIVATE_EVIDENCE', str(self.calls))
+        self.pi('--session', path, '--role', 'reviewer', prompt='start reviewing')
+        self.assertEqual(len(self.calls), 3)
+
+    def test_decisions_pin_and_override(self):
+        self.router()
+        self.choices = ['general', 'engineer']
+        self.pi('--model', 'luna', '--thinking', 'low', prompt='any ideas?')
+        path = self.session()
+        fork = self.home / 'branch.jsonl'
+        shutil.copy(path, fork)
+        self.assertEqual(self.pi('--session', path, prompt='implement it')['model'], 'gpt-6-luna')
+        self.assertIn(resolve('engineer')['prompt'], str(self.s.requests[-1]))
+        pinned = self.pi('--session', str(fork), '--role', 'general', prompt='write the backend')
+        self.assertNotIn('write', {t['function']['name'] for t in pinned['tools']})
+        self.pi('--session', str(fork), prompt='try again')
+        self.assertEqual(len(self.calls), 2)
+        for file in [Path(path), fork]:
+            choices = [e['data'] for e in map(json.loads, file.read_text().splitlines())
+                       if e.get('customType') == 'pi-harness:selection/v1']
+            self.assertEqual(choices[-1], {'model': 'openai/gpt-6-luna', 'effort': 'low'})
 
     def test_context_baseline(self):
         def last():

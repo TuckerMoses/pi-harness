@@ -33,14 +33,15 @@
         export TEST_FABLE_NATIVE=${native-fable}
         export TEST_DECISIONS=${import ./nix/native.nix { inherit pkgs extensions; runtime = bench.nativeRuntime; router = "gemini"; }}
         export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
-        export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.btw-pi}/extensions/btw.ts
+        export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.pi-btw}
         export JOURNEY_LIB=${./lib} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
         export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver
         export TEST_WEB=${extensions.web}/dist/index.js
         export TEST_INTERCOM=${extensions.intercom}/index.ts
         export TEST_CONTEXT=${extensions.context}/pi/index.js
         export TEST_BILLION=${extensions.billion}/dist/agent/billion-context.js
-        ${pkgs.python3}/bin/python3 -B -m unittest discover -s ${./tests} -v
+        export TEST_FOLD=${./extensions/fold-reads.ts}
+        ${pkgs.python3.withPackages (p: [ p.pyte ])}/bin/python3 -B -m unittest discover -s ${./tests} -v
         touch "$out"
       '';
         intercom = pkgs.runCommand "pi-intercom-routing-check" {} ''

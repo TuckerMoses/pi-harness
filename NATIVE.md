@@ -1,6 +1,6 @@
 # Ordinary Pi, managed roles
 
-Experimental, for trusted projects on Pi 1.10.0. Use the regular `pi` binary and the regular Pi home. No new launcher, login copy or second session index. External first-prompt classification is opt-in. The model reads project instructions and can edit real files. **Do not enable on an unreviewed Pi installation or an untrusted checkout.**
+Experimental, for trusted projects on Pi 1.10.0. Use the regular `pi` binary and the regular Pi home. No new launcher, login copy or second session index. External classification is opt-in. The model reads project instructions and can edit real files. **Do not enable on an unreviewed Pi installation or an untrusted checkout.**
 
 ## Home Manager
 
@@ -17,11 +17,12 @@ programs.pi-harness = {
   native.capture = true;            # optional; preview noisy native results
   native.recovery = true;           # optional; current-branch history after compaction
   lowVerbosity = true;              # optional; reasoning effort is independent
-  btw.enable = true;                # optional; auto-load /btw in ordinary Pi
+  foldReads = true;                 # optional; TUI only, Ctrl+O for details
+  btw.enable = true;                # optional; contextual, tool-free side thread
 };
 ```
 
-Review collisions before activating: `.pi/agent/agents`, `.pi/agent/extensions/{pi-harness,subagent/config.json,pi-permission-system/config.json}`, optional `extensions/low-verbosity.ts` and `herdr-agents/config.json`. Do not load a second delegation plugin. With optional `team.references`, Home Manager appends exact document links to a Home Manager **text** `AGENTS.md`; supply only non-secret documents. An optional `project.frontendDesign` is disclosed in Frontend instructions. Store paths are world-readable. Do not put account state in Nix.
+Review collisions before activating: `.pi/agent/agents`, `.pi/agent/extensions/{pi-harness,subagent/config.json,pi-permission-system/config.json}`, optional `extensions/{low-verbosity.ts,fold-reads.ts,pi-btw}` and `herdr-agents/config.json`. Do not load a second delegation plugin. With optional `team.references`, Home Manager appends exact document links to a Home Manager **text** `AGENTS.md`; supply only non-secret documents. An optional `project.frontendDesign` is disclosed in Frontend instructions. Store paths are world-readable. Do not put account state in Nix.
 
 Pi owns `settings.json` and `auth.json`. Merge these fields into settings yourself, retaining the rest; do not replace the file with this fragment. Review existing trusted project grants, packages, startup extensions, agents, MCP and provider configuration separately. Previously granted trust can override the fallback. The role check rejects model and MCP override files, certain project configs and incompatible settings; it cannot suppress code Pi already loaded.
 
@@ -47,17 +48,19 @@ pi --role lead                  # coordinator with supervised delegation
 pi --session /path/to/file.jsonl
 ```
 
-`/role` displays the role. `/role scout` selects before the first prompt. For different work, start a **new session**. Roles are sticky by design: a follow-up cannot silently escalate a Reviewer to a writer. This also means a bad first classification requires a new session. The default local route sends the prompt to the heuristic in a short-lived Python process over stdin, not to a separate model. All routes use the same local role registry, permissions and circuit breaker. A coordinator alone lazily loads the selected delegation backend. The role entry in the active branch binds workspace and generated policy revision. The main role checks Pi's provider type and catalog before selection. This is not a spending guarantee.
+`/role` displays the role. `/role scout` pins Scout before the first prompt or while General is provisional. Once assigned, a role is fixed: a follow-up cannot silently escalate a Reviewer to a writer. For different work, start a **new session**. The default local route sends the prompt to the heuristic in a short-lived Python process over stdin, not to a separate model. All routes use the same local role registry, permissions and circuit breaker. A coordinator alone lazily loads the selected delegation backend. The role entry in the active branch binds workspace and generated policy revision. The main role checks Pi's provider type and catalog before selection. This is not a spending guarantee.
 
 ### Optional Decisions routing
 
 Set `programs.pi-harness.native.router` to `"gemini"` ([Gemini Decision 2](https://ai.google.dev/gemini-api/docs/decisions)) or `"openai"` ([GPT-6 Luna Decisions](https://developers.openai.com/api/docs/guides/decisions)). Use the corresponding **one-line** `~/.config/pi-harness/gemini.key` or `~/.config/pi-harness/openai.key`, owned by you, mode `0600`, in a private directory. No symlinks or hard links. Never put a key in Nix, a prompt, CLI arguments, or a repository. Don't export a general provider key. Both use Pi's native classifier registry, not `/model`; Pi 1.10.0 has an OpenAI transport but needs a small direct Google adapter. This does not configure Gemini chat, replace ChatGPT OAuth or use subscription login for Decisions. The key is read at request time and not exported to child processes. Same-user code can still access the file.
 
-**Enabling this sends your entire first text prompt to the selected API for each new automatic session.** The API account may be billed. Check usage limits and data terms first; Google lists free-tier input as used for product improvement and paid-tier input as excluded. Use `--role` or `/role ROLE` before sensitive prompts. These, selected sessions, resumed roles and delegated workers bypass classification. No workspace instructions, history or tools go to the classifier. Text pasted or piped into a prompt is part of it. Images, Pi CLI `<file>` attachments, injected extension input and prompts over 8 KiB require manual selection instead.
+**Until a role is assigned, each ordinary idle user turn sends the new text prompt to the selected API.** This includes pasted or piped text. Each request can also include up to four recent, still-visible user turns previously routed to that same provider on this branch, plus short standalone clarification questions (4 KiB combined history limit). The router matches original input by digest rather than re-sending expanded commands. It does not attach tools, workspace instructions, reasoning, side threads or summaries. After tool use or compaction it omits assistant questions. This is not a secrets filter. Check billing and data terms first; Google lists free-tier input as used for product improvement and paid-tier input as excluded. Use `--role` or `/role ROLE` **before** sensitive prompts. Assigned sessions, including explicit General, and workers bypass routing.
 
-One request, five-second timeout, no retries, alternate providers or keyword fallback. The working model receives the original prompt. Reported classifier usage is recorded separately (`kind: role`); missing receipts do not imply zero cost. Only a known role with a valid distribution, confidence ≥0.8 and winning probability ≥0.6 can be selected automatically. The small [Gemini calibration](benchmarks/README.md#2026-12-21-first-prompt-routing) supported keeping this cutoff, not a guarantee of accuracy. The question routes by specialty, not whether every detail needed to begin implementation is available. On ambiguity or API failure the TUI offers a role picker; if cancelled, select `/role ROLE` and resend. In headless use, restart with `--role` if blocked. The classifier selects work, not approval; some roles can write files without a prompt. Specify a read-only role when that matters.
+A valid General, unclear or low-confidence result starts **General (provisional)**, not a picker. It can answer, clarify and inspect, but cannot write, run a shell or delegate. Steering and extension inputs do not promote it. On the next eligible user turn it can graduate once to a specialist. That role's defaults replace General's unless you explicitly selected a model or effort. The branch remembers provisional status through resume. Only known choices with a valid distribution, confidence ≥0.8 and winning probability ≥0.6 can assign a specialist. The small [Gemini calibration](benchmarks/README.md#2026-12-21-first-prompt-routing) tested first prompts, not multi-turn accuracy. Some roles can write files without a prompt. Pin a read-only role when that matters.
 
-`/role` shows the active role and, when available, the original classifier’s top choice, confidence, runner-up probability and latency. The picker also shows scores on ambiguity. These diagnostics use the branch’s usage note, not a copy of the prompt. A manual choice can differ from the classifier’s recommendation. For Gemini choice questions, confidence equals the top probability. Upgrading the router code changes the policy fingerprint; start new sessions. Switching **only** between Gemini and OpenAI leaves established roles valid. `tests/test_native.py` uses loopback responses to verify both wire formats.
+One request per eligible turn, five-second timeout, no retries, alternate providers or keyword fallback. Images, CLI `<file>` attachments, prompts over 8 KiB, an invalid response or an API failure block the input rather than guessing. Select `/role ROLE` and resend, or restart with `--role`. Reported classifier usage is recorded separately (`kind: role`); missing receipts do not imply zero cost.
+
+`/role` shows the active role and, when available, the latest classifier’s top choice, confidence, runner-up probability and latency. These diagnostics use the branch’s usage note, not a copy of the prompt. A manual choice can differ from the classifier’s recommendation. For Gemini choice questions, confidence equals the top probability. Upgrading the router code changes the policy fingerprint; start new sessions. Switching **only** between Gemini and OpenAI leaves established roles valid. `tests/test_native.py` uses loopback responses to verify both wire formats.
 
 ### Session-only models and effort
 
@@ -71,6 +74,10 @@ Native `pi --session` restores the policy from the installed extension, not from
 
 Writer roles can edit without confirmation per file. Shell and model-requested delegation require approval. Workers receive a fresh contract and named scope; Engineer, Frontend and Tester can write, but no worker receives a shell. Read-only workers inspect. Review the actual diff and evidence. The explicit host command interface, other extensions and humans are outside the model tool gate. Start with a reversible slice in a disposable working tree. Keep a [repository checkpoint](MEMORY.md).
 
+## Folding reads in the terminal
+
+`programs.pi-harness.foldReads` collapses consecutive successful text inspections into a line like `3 reads · 1 search · ctrl+o to expand`. Counts are calls, not unique files. A single read keeps its path. Ctrl+O toggles the usual details, including after resume. Failures, images, edits and shell commands remain separate. This changes the display only, not the session file, model input or token use.
+
 ## Long sessions and noisy commands
 
 [Baseline measurements](benchmarks/README.md#automatic-output-and-recovery-baseline) support two independent options in the native extension. Both default off. Changing either changes the managed policy: start a new session. Neither module makes model requests, installs an index, rewrites earlier transcript entries or loads in delegated workers. Pi's usual summary requests and ordinary follow-up turns still cost capacity.
@@ -81,9 +88,11 @@ Writer roles can edit without confirmation per file. Shell and model-requested d
 
 ## Side questions
 
-With `programs.pi-harness.btw.enable`, Home Manager links the pinned [btw-pi 0.4.0](https://github.com/EgorYolkin/btw-pi) at `.pi/agent/extensions/btw.ts`. Pi discovers it at startup, including ordinary `pi --session` restores. After activation, use `/reload` in an idle existing session or restart. It does not load with `--no-extensions`.
+`programs.pi-harness.btw.enable` links [pi-btw 0.11.0](https://github.com/dbachelder/pi-btw) at `.pi/agent/extensions/pi-btw`. Restart Pi after upgrading; don't load another `/btw` extension.
 
-`/btw What is SIGPIPE?` runs while the main task continues. `/btw cancel` cancels just that question. One at a time. Include your own context: the separate request receives neither the main conversation nor its tools. The card is saved in the session, not added to the main model's context. Each question uses subscription capacity. The Nix patch uses Pi's authenticated registry with minimal reasoning, no provider retries, a 1,200-token output limit, and separate session usage reporting. Only the registered OpenAI subscription models are enabled. Auto-loading alone makes no request.
+- `/btw Why did that fail?` opens a parallel side conversation from a snapshot of the active main context. Continue in its composer or with `/side`. Alt+/ switches focus; Escape interrupts a side answer or dismisses the overlay. Use `/btw:new QUESTION` for a fresh snapshot, `/btw:tangent QUESTION` without the conversation, `/btw:clear` to reset. A tangent still has system instructions.
+- Thread entries persist in the session file, including across resume. They are not main-model messages, even with `--save`. Only an explicit `/btw:inject` or `/btw:summarize` hands the thread or its summary to the main agent. Treat exported session files as sensitive.
+- Unlike upstream, all side modes are **tool-free**: a separate Pi session does not inherit the main permission hooks. No extra provider/extension sources, SSH workspaces or retries. Use a supported OpenAI subscription model, not Fable. Side requests, summaries and compaction consume capacity; reported usage is attributed to `btw`. A new session ID and different tools and instructions mean shared prompt-cache hits are not guaranteed.
 
 ## Choosing the delegation backend
 

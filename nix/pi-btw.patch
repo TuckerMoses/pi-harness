@@ -1,0 +1,198 @@
+--- a/extensions/btw.ts
++++ b/extensions/btw.ts
+@@ -12,0 +13 @@
++  SettingsManager,
+@@ -62 +63 @@
+-  { name: "btw:ask", description: "Ask a read-only side question: inherits main-session context but exposes only read/grep/find/ls tools." },
++  { name: "btw:ask", description: "Ask a tool-free side question with main-session context." },
+@@ -276,27 +277,4 @@
+-async function createBtwModelRuntimeOptions(
+-  ctx: ExtensionCommandContext,
+-  model: SessionModel,
+-): Promise<Pick<CreateAgentSessionOptions, "modelRuntime">> {
+-  const nativeProvider = ctx.modelRegistry.getRegisteredNativeProvider(model.provider);
+-  const providerConfig = ctx.modelRegistry.getRegisteredProviderConfig(model.provider);
+-  const hasRuntimeApiKey = ctx.modelRegistry.getProviderAuthStatus(model.provider).source === "runtime";
+-
+-  if (!nativeProvider && !providerConfig && !hasRuntimeApiKey) {
+-    return {};
+-  }
+-
+-  const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false });
+-  if (nativeProvider) {
+-    modelRuntime.registerNativeProvider(nativeProvider);
+-  } else if (providerConfig) {
+-    modelRuntime.registerProvider(model.provider, providerConfig);
+-  }
+-  await modelRuntime.refresh({ allowNetwork: false });
+-
+-  // --api-key is stored only in the parent runtime.
+-  if (hasRuntimeApiKey) {
+-    const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+-    if (auth.ok && auth.apiKey) {
+-      await modelRuntime.setRuntimeApiKey(model.provider, auth.apiKey);
+-    }
+-  }
++function supported(ctx: ExtensionCommandContext, model: SessionModel) {
++  return model.provider === 'openai' && @models@.includes(model.id) &&
++    ctx.modelRegistry.isUsingOAuth(model) && !Object.keys(process.env).some(k => k.startsWith('OPENAI_'));
++}
+@@ -304 +282,9 @@
+-  return { modelRuntime };
++async function createBtwModelRuntimeOptions(ctx: ExtensionCommandContext, model: SessionModel) {
++  const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false, modelsPath: null });
++  const stock = modelRuntime.getModel(model.provider, model.id);
++  if (!supported(ctx, model) || !modelRuntime.isUsingOAuth(model.provider) ||
++      !stock || stock.api !== model.api || stock.baseUrl !== model.baseUrl)
++    throw Error('BTW requires a supported OpenAI subscription model');
++  return { modelRuntime, model: stock, settingsManager: SettingsManager.inMemory({
++    retry: { enabled: false, provider: { maxRetries: 0 } }, cacheWarming: 'off', subagents: { disableBuiltins: true },
++  }) };
+@@ -414,3 +400,2 @@
+-  contextual: ["read", "bash", "edit", "write"],
+-  tangent: ["read", "bash", "edit", "write"],
+-  readonly: ["read", "grep", "find", "ls"],
++  // Side sessions do not inherit the operator's permission hooks.
++  contextual: [], tangent: [], readonly: [],
+@@ -437,24 +422,3 @@
+-    try {
+-      messages.push(
+-        ...(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages as Message[]).filter(
+-          (message) => !isVisibleBtwMessage(message),
+-        ).map(withoutParentToolDeclarations),
+-      );
+-    } catch {
+-      messages.push(
+-        ...ctx.sessionManager.getEntries().flatMap((entry) => {
+-          if (!entry || typeof entry !== "object") {
+-            return [];
+-          }
+-
+-          const message = entry as unknown as Partial<Message> & { role?: string; customType?: string; content?: unknown };
+-          if (typeof message.role !== "string" || !Array.isArray(message.content)) {
+-            return [];
+-          }
+-
+-          return isVisibleBtwMessage({ role: message.role, customType: message.customType })
+-            ? []
+-            : [withoutParentToolDeclarations(message as Message)];
+-        }),
+-      );
+-    }
++    // Never fall back to unrelated branches. Use Pi's edited, compacted projection.
++    messages.push(...(ctx.sessionManager.buildSessionProjection().messages as Message[])
++      .filter(message => !isVisibleBtwMessage(message)).map(withoutParentToolDeclarations));
+@@ -1405,13 +1369,2 @@
+-  const message = {
+-    customType: BTW_MESSAGE_TYPE,
+-    content: buildBtwMessageContent(details.question, details.answer),
+-    display: true,
+-    details,
+-  };
+-
+-  if (wasBusy) {
+-    pi.sendMessage(message, { deliverAs: "followUp" });
+-    return "queued";
+-  }
+-
+-  pi.sendMessage(message);
++  // Visible custom entries never enter the main prompt, queue or compaction input.
++  pi.appendEntry(BTW_MESSAGE_TYPE, details);
+@@ -2366,0 +2320,3 @@
++    if (!ctx.model || !supported(ctx, ctx.model) || (btwModelOverride && !supported(ctx, btwModelOverride))) {
++      return { model: null, source: 'none', configuredOverride: null, fallbackReason: 'BTW requires a supported OpenAI subscription model.' };
++    }
+@@ -2377,17 +2333 @@
+-      const fallbackReason = ctx.model
+-        ? `Configured BTW model ${formatModelRef(btwModelOverride)} has no credentials. Falling back to main model ${formatModelRef(
+-            ctx.model,
+-          )}.`
+-        : `Configured BTW model ${formatModelRef(btwModelOverride)} has no credentials, and no main model is active.`;
+-      if (notifyOnFallback) {
+-        notify(ctx, fallbackReason, "warning");
+-      }
+-
+-      if (ctx.model) {
+-        return {
+-          model: ctx.model,
+-          source: "main",
+-          configuredOverride: btwModelOverride,
+-          fallbackReason,
+-        };
+-      }
++      const fallbackReason = 'BTW model credentials unavailable.';
+@@ -2504,10 +2444,2 @@
+-    const sources = mode === "readonly" ? [] : await readBtwExtensionSources({
+-      cwd: ctx.cwd,
+-      agentDir,
+-      projectTrusted: ctx.isProjectTrusted(),
+-    });
+-    const providerSources = await readBtwProviderExtensionSources({
+-      cwd: ctx.cwd,
+-      agentDir,
+-      projectTrusted: ctx.isProjectTrusted(),
+-    });
++    const sources: string[] = [];
++    const providerSources: string[] = [];
+@@ -2532,2 +2464 @@
+-    const workspaceMode = await readBtwWorkspaceMode({ cwd: ctx.cwd, agentDir, projectTrusted: ctx.isProjectTrusted() });
+-    const workspace = workspaceMode === "ssh" ? await createBtwSshWorkspace(pi, ctx, mode === "readonly") : undefined;
++    const workspace = undefined as BtwSshWorkspace | undefined;
+@@ -2543 +2473,0 @@
+-      model: settings.model,
+@@ -2544,0 +2475 @@
++      noTools: 'all',
+@@ -2561,0 +2493 @@
++    account(session, settings.model);
+@@ -2618 +2550,2 @@
+-    if (activeBtwSession?.mode === mode) {
++    if (activeBtwSession?.mode === mode && activeBtwSession.session.model?.id === settings.model.id &&
++        activeBtwSession.session.thinkingLevel === settings.thinkingLevel) {
+@@ -2963,2 +2896,2 @@
+-      if (!resolved) {
+-        const message = `Unknown model ${ref.provider}/${ref.id}. Use /login or /models to add it before setting it as the BTW override.`;
++      if (!resolved || !supported(ctx, resolved)) {
++        const message = 'Unsupported BTW model.';
+@@ -3425,5 +3358 @@
+-    const providerSources = await readBtwProviderExtensionSources({
+-      cwd: ctx.cwd,
+-      agentDir,
+-      projectTrusted: ctx.isProjectTrusted(),
+-    });
++    const providerSources: string[] = [];
+@@ -3441 +3369,0 @@
+-      model,
+@@ -3442,0 +3371 @@
++      noTools: 'all',
+@@ -3447,0 +3377 @@
++    account(session, model);
+@@ -3488,7 +3418,13 @@
+-  pi.registerMessageRenderer(BTW_MESSAGE_TYPE, (message, { expanded }, theme) => {
+-    const details = message.details as BtwDetails | undefined;
+-    const content = details
+-      ? buildBtwMessageContent(details.question, details.answer)
+-      : typeof message.content === "string"
+-        ? message.content
+-        : "[non-text btw message]";
++  function account(session: AgentSession, model: SessionModel) {
++    if (session.getActiveToolNames().length) throw Error('Unexpected BTW tools');
++    const generation = btwLifecycleGeneration;
++    session.subscribe(event => {
++      const usage = event.type === 'message_end' && event.message.role === 'assistant' ? event.message.usage
++        : event.type === 'compaction_end' ? event.result?.usage : undefined;
++      if (usage && generation === btwLifecycleGeneration) pi.appendUsage({kind: 'btw', provider: model.provider, model: model.id, usage});
++    });
++  }
++
++  pi.registerEntryRenderer<BtwDetails>(BTW_MESSAGE_TYPE, (entry, { expanded }, theme) => {
++    const details = entry.data;
++    const content = details ? buildBtwMessageContent(details.question, details.answer) : '[non-text btw message]';
+@@ -3547,0 +3484,5 @@
++  pi.on('model_select', async () => {
++    lastTurnSystemPrompt = undefined;
++    await dismissOverlaySession();
++  });
++
+@@ -3548,0 +3490,2 @@
++    lastTurnSystemPrompt = undefined;
++    dismissOverlay();

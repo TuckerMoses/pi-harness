@@ -14,7 +14,8 @@ const choiceTag = 'pi-harness:selection/v1';
 const bridge = '@fable@';
 const decisions = '@decisions@';
 type Selection = { model: string; effort: ReturnType<ExtensionAPI['getThinkingLevel']> };
-type Role = Selection & { role: string; models: string[]; reserve: number; prompt: string; tools: string[]; children: string[] };
+type Role = Selection & { role: string; provisional?: boolean; models: string[]; reserve: number; prompt: string; tools: string[]; children: string[] };
+const roleName = (spec: Role) => spec.provisional ? 'general (provisional)' : spec.role;
 const ref = (m: ExtensionContext['model']) => `${m?.provider}/${m?.id}`;
 
 // Pi resolves --model before session_start. Read only explicit choices, not the
@@ -44,7 +45,8 @@ export default async function native(pi: ExtensionAPI) {
   let engine = 'unavailable';
   let classify: ReturnType<typeof import('./decisions.ts').default> | undefined;
   let routing: AbortController | undefined;
-  let attempted = false;
+  let routeFailed = false;
+  // Carry explicit choices, not General's defaults, into a later specialist.
   let pending: Partial<Selection> = {};
   let currentModel = ''; // Also distinguish automatic thinking changes before first-prompt routing.
   pi.registerFlag('role', { type: 'string', description: 'Select a managed role before the first prompt' });
@@ -107,10 +109,10 @@ export default async function native(pi: ExtensionAPI) {
 
   function remember(ctx: ExtensionContext, spec: Role, save: boolean) {
     const { model, effort } = spec;
-    if (save) pi.appendEntry(choiceTag, {model, effort});
+    if (save) pi.appendEntry(choiceTag, {model, effort, ...(spec.provisional && {overrides: {...pending}})});
     currentModel = model;
     active = spec;
-    ctx.ui.setStatus(tag, `${spec.role} · ${model.split('/')[1]} · ${effort}`);
+    ctx.ui.setStatus(tag, `${roleName(spec)} · ${model.split('/')[1]} · ${effort}`);
   }
 
   function checkWindow(ctx: ExtensionContext, previous: string, next: Role) {
@@ -126,11 +128,18 @@ export default async function native(pi: ExtensionAPI) {
       throw Error('Destination context too small. Compact on the current model before switching.');
   }
 
-  async function choose(ctx: ExtensionContext, role: string, text = '', saved?: Selection) {
+  async function choose(ctx: ExtensionContext, role: string, text = '', saved?: Selection, provisional = false) {
     applying = true;
     try {
       const spec = lookup(ctx, role, text, {...saved, ...pending});
+      if (provisional) {
+        if (!decisions || child || spec.role !== 'general' || spec.children.length ||
+            spec.tools.some(t => !['read', 'ls', 'grep', 'find'].includes(t))) throw Error('Invalid provisional role');
+        spec.provisional = true;
+        spec.prompt += ' Answer normally in read-only mode. If the task is unclear, ask one short question about the goal, not about roles.';
+      }
       if (saved) checkWindow(ctx, saved.model, spec);
+      else if (active) checkWindow(ctx, active.model, spec);
       await apply(ctx, spec);
       if (!child) {
         if (context.recovery) spec.tools.push('recall');
@@ -143,9 +152,11 @@ export default async function native(pi: ExtensionAPI) {
       if (actual.some(name => !spec.tools.includes(name)) || spec.tools.some(name =>
         !actual.includes(name) && name !== 'bg_wait'))
         throw Error('Unavailable or unexpected tools: ' + actual.join(', '));
-      if (!saved) pi.appendEntry(tag, {role: spec.role, requested: role, policy, cwd: ctx.cwd, child});
-      remember(ctx, spec, saved?.model !== spec.model || saved?.effort !== spec.effort);
-      pending = {};
+      if (!saved) pi.appendEntry(tag, {role: spec.role, requested: role, policy, cwd: ctx.cwd, child, provisional});
+      remember(ctx, spec, saved?.model !== spec.model || saved?.effort !== spec.effort ||
+        (provisional && Object.keys(pending).length > 0));
+      routeFailed = false;
+      if (!provisional) pending = {};
     } catch (error) { stop(ctx, String(error)); }
     finally { applying = false; }
   }
@@ -157,7 +168,7 @@ export default async function native(pi: ExtensionAPI) {
   pi.on('session_shutdown', cancelRouting);
   async function restore(ctx: ExtensionContext, launch = false) {
     cancelRouting();
-    attempted = false;
+    routeFailed = false;
     active = undefined;
     blocked = '';
     pi.setActiveTools([]);
@@ -169,12 +180,16 @@ export default async function native(pi: ExtensionAPI) {
     const requested = pi.getFlag('role');
     if (marker?.type === 'custom') {
       const saved = marker.data as any;
-      if (!saved?.role || saved.child !== child || saved.policy !== policy || saved.cwd !== ctx.cwd || (requested && requested !== saved.role && requested !== saved.requested))
+      const provisional = saved?.provisional === true && saved.role === 'general' && !child && !!decisions;
+      if (!saved?.role || saved.child !== child || saved.policy !== policy || saved.cwd !== ctx.cwd ||
+          (!provisional && requested && requested !== saved.role && requested !== saved.requested))
         return stop(ctx, 'Role, policy or workspace changed. Start a new session.');
       const entry = branch.findLast(e => e.type === 'custom' && e.customType === choiceTag);
-      const selection = entry?.type === 'custom' ? entry.data as Selection : undefined;
+      const selection = entry?.type === 'custom' ? entry.data as Selection & {overrides?: Partial<Selection>} : undefined;
       if (!selection?.model || !selection.effort) return stop(ctx, 'Missing managed selection');
-      await choose(ctx, saved.role, '', selection);
+      if (provisional) pending = {...selection.overrides, ...pending};
+      await choose(ctx, saved.role, '', {model: selection.model, effort: selection.effort}, provisional);
+      if (provisional && requested && !blocked) await choose(ctx, String(requested));
     } else if (branch.some(e => e.type === 'message')) {
       stop(ctx, 'No managed role in this history. Start a new session.');
     } else if (child) await choose(ctx, process.env.PI_SUBAGENT_AGENT || '');
@@ -189,18 +204,20 @@ export default async function native(pi: ExtensionAPI) {
   pi.on('thinking_level_select', ({level, previousLevel}, ctx) => {
     if (applying || blocked || level !== pi.getThinkingLevel()) return;
     if (ref(ctx.model) !== currentModel) return;
-    if (child || !ctx.isIdle() || ctx.hasPendingMessages()) {
+    if (child || routing || !ctx.isIdle() || ctx.hasPendingMessages()) {
       applying = true;
       try { pi.setThinkingLevel(previousLevel); } finally { applying = false; }
       ctx.ui.notify('Effort changes require an idle direct session', 'warning');
-    } else if (active) remember(ctx, {...active, effort: level}, true);
-    else pending.effort = level;
+    } else {
+      if (!active || active.provisional) pending.effort = level;
+      if (active) remember(ctx, {...active, effort: level}, true);
+    }
   });
   pi.on('model_select', async ({model, previousModel, source}, ctx) => {
     if (applying || blocked || source === 'restore') return;
     applying = true;
     try {
-      if (child || !ctx.isIdle() || ctx.hasPendingMessages()) throw Error('Switch only between turns in a direct session');
+      if (child || routing || !ctx.isIdle() || ctx.hasPendingMessages()) throw Error('Switch only between turns in a direct session');
       const selection = {model: ref(model), effort: active?.effort ?? pending.effort};
       const spec = lookup(ctx, active?.role ?? 'general', '', selection);
       if (active) checkWindow(ctx, active.model, spec);
@@ -210,6 +227,7 @@ export default async function native(pi: ExtensionAPI) {
         throw Error('Provider change cancelled. Use /model for explicit selection.');
       if (active) {
         await apply(ctx, spec);
+        if (active.provisional) pending.model = spec.model;
         remember(ctx, {...active, model: spec.model}, true);
       } else {
         currentModel = spec.model;
@@ -225,27 +243,28 @@ export default async function native(pi: ExtensionAPI) {
     } finally { applying = false; }
   });
   pi.registerCommand('role', {
-    description: 'Show the current role and routing scores or choose a role before the first prompt',
+    description: 'Show routing scores or pin a role while automatic routing is unresolved',
     async handler(args, ctx) {
-      if (blocked || active || !args.trim()) {
-        const status = blocked || active?.role || (attempted && !routing ? 'Choose /role ROLE' : 'auto');
+      if (blocked || (active && !active.provisional) || !args.trim()) {
+        const status = blocked || (routeFailed ? 'Choose /role ROLE' : active ? roleName(active) : 'auto');
         const receipt = ctx.sessionManager.getBranch().findLast(e => e.type === 'usage' && e.kind === 'role');
         const note = receipt?.type === 'usage' && receipt.note;
         return ctx.ui.notify(note ? `${status} · classifier: ${note}` : status, 'info');
       }
+      if (applying || !ctx.isIdle() || ctx.hasPendingMessages()) return ctx.ui.notify('Choose between turns', 'warning');
       cancelRouting();
       await choose(ctx, args.trim());
     },
   });
   pi.on('input', async (event, ctx) => {
     if (applying || routing) return {action: 'handled'};
-    if (!active && !blocked && decisions) {
+    const reconsider = active?.provisional && !event.streamingBehavior && ctx.isIdle() && event.source !== 'extension';
+    if (!blocked && decisions && (!active || reconsider)) {
       const controller = new AbortController();
       routing = controller;
       let role: string | undefined;
       try {
-        if (!attempted && classify && !child) {
-          attempted = true;
+        if (!routeFailed && classify && !child) {
           lookup(ctx, 'general', '', pending); // Reject unsafe settings before any disclosure.
           const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
           role = await classify(ctx, event, signal);
@@ -253,15 +272,16 @@ export default async function native(pi: ExtensionAPI) {
         }
       } catch { /* No provider diagnostics in a session. */ }
       finally { if (routing === controller) routing = undefined; }
-      if (controller.signal.aborted || active || blocked) return {action: 'handled'};
+      if (controller.signal.aborted || blocked) return {action: 'handled'};
       if (!role) {
-        const message = 'Auto role blocked. Use /role ROLE and resend, or restart with --role ROLE.';
+        routeFailed = true;
+        const message = 'Auto role blocked: unsupported input or classifier failure. Use /role ROLE and resend, or restart with --role ROLE.';
         ctx.ui.setStatus(tag, 'Role: choose manually');
         ctx.ui.notify(message, 'warning');
         if (!ctx.hasUI) console.error(message);
         return {action: 'handled'};
       }
-      await choose(ctx, role);
+      if (!active || role !== 'general') await choose(ctx, role, '', undefined, role === 'general');
     } else if (!active && !blocked) await choose(ctx, '', event.text);
     if (!active) return {action: 'handled'};
     if (ref(ctx.model) !== active.model || pi.getThinkingLevel() !== active.effort) {
@@ -288,7 +308,7 @@ export default async function native(pi: ExtensionAPI) {
   if (!child) {
     if (decisions) {
       try {
-        // Provider choice only affects fresh sessions, not the saved role policy.
+        // Provider choice affects unresolved sessions, never an assigned role.
         engine = readFileSync(new URL('./router', import.meta.url), 'utf8').trim();
         classify = (await import(decisions)).default(pi, engine);
       } catch { engine = 'unavailable'; } // Explicit roles still work.

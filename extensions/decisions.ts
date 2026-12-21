@@ -1,4 +1,5 @@
 // Classifier-only providers. Neither replaces a chat provider or uses its credentials.
+import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,6 @@ const criteria = {
   orchestrator: 'Coordinate multiple workers or explicitly deliver distinct workstreams together, such as both client and server.',
   clarify: 'No identifiable kind of work at all, or incompatible requests with no primary task. Not for missing implementation details.',
 };
-const roles = Object.keys(criteria).filter(key => key !== 'clarify');
 const question = {type: 'choice' as const, criteria, instructions:
   'Which specialist should take the next turn? Route by the work the user wants, not the product it supports. ' +
   'A short statement of intent is a request. Choose the specialist even if requirements are missing: ' +
@@ -96,10 +96,55 @@ function decision(result: ClassifierResult, ms: number) {
   if (p[a.choice] !== p[first]) return;
   const runner = a.choice === first ? second : first;
   const pct = (value: number) => (value * 100).toFixed(1) + '%';
-  const manual = a.choice === 'clarify' || a.confidence < 0.8 || p[a.choice] < 0.6;
+  const defer = a.choice === 'clarify' || a.confidence < 0.8 || p[a.choice] < 0.6;
   // Only validated labels and numbers. Never record prompt text or raw responses.
   const note = `${a.choice} ${pct(a.confidence)} confidence, next ${runner} ${pct(p[runner])}, ${ms} ms`;
-  return {role: manual ? undefined : a.choice, note};
+  return {role: defer ? 'general' : a.choice, note};
+}
+
+const intent = 'pi-harness:intent/v1';
+const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+
+// Match only text already routed to this provider, never expansions, injected
+// messages, other branches, tool output, side threads or compaction summaries.
+function priorIntent(ctx: ExtensionContext, engine: string) {
+  const turns: {user: string; clarification?: string}[] = [];
+  let expected: string | undefined;
+  let awaitingQuestion = false;
+  let cleanDialogue = true;
+  for (const {sourceEntry: entry, messages} of ctx.sessionManager.buildSessionProjection().entries) {
+    if (entry.type === 'custom' && entry.customType === intent) {
+      const marker = entry.data as {engine?: string; digest?: string} | undefined;
+      expected = marker?.engine === engine ? marker.digest : undefined;
+      awaitingQuestion = false;
+    }
+    if (entry.type !== 'message') {
+      if (messages.some(m => m.role !== 'system')) cleanDialogue = false;
+      continue;
+    }
+    for (const m of messages) {
+      if (m.role === 'system') continue;
+      if (m.role === 'user') {
+        const text = typeof m.content === 'string' ? m.content : m.content.length === 1 && m.content[0].type === 'text' ? m.content[0].text : '';
+        awaitingQuestion = !!expected && digest(text) === expected;
+        expected = undefined;
+        if (awaitingQuestion) turns.push({user: text});
+        else cleanDialogue = false;
+      } else {
+        // After tools, compaction or injected material, omit assistant text even
+        // on later turns: a question could quote evidence from the workspace.
+        if (m.role !== 'assistant' || m.stopReason !== 'stop') cleanDialogue = false;
+        if (cleanDialogue && awaitingQuestion && m.role === 'assistant') {
+          const text = m.content.flatMap(p => p.type === 'text' ? [p.text] : []).join('').trim();
+          if (/^[\p{L}][\p{L} ,’'—-]{1,299}\?$/u.test(text)) turns.at(-1)!.clarification = text;
+        }
+        awaitingQuestion = false;
+      }
+    }
+  }
+  const recent = turns.slice(-4);
+  while (recent.length && Buffer.byteLength(JSON.stringify(recent)) > 4096) recent.shift();
+  return recent;
 }
 
 export default function register(pi: ExtensionAPI, engine: string) {
@@ -116,15 +161,16 @@ export default function register(pi: ExtensionAPI, engine: string) {
     }},
   }));
   return async (ctx: ExtensionContext, event: InputEvent, signal: AbortSignal) => {
-    let reason = 'Choose a role for this input';
     if (event.source !== 'extension' && !event.images?.length && event.text.trim() &&
         Buffer.byteLength(event.text) <= 8192 && !/<file\b/i.test(event.text)) {
-      reason = 'Role classifier unavailable or invalid';
       try {
         const m = ctx.modelRegistry.findOfType('classifier', model.provider, model.id);
         if (!m || m.api !== model.api || m.baseUrl !== model.baseUrl) throw Error('Unexpected classifier');
+        const prior = priorIntent(ctx, engine);
+        const role = prior.length ? {...question, instructions: question.instructions +
+          ' Interpret the latest prompt in light of prior user intent. Clarification questions are not user requests. Respect corrections.'} : question;
         const started = performance.now();
-        const result = await ctx.modelRegistry.classify(m, {state: {prompt: event.text}, questions: {role: question}}, {
+        const result = await ctx.modelRegistry.classify(m, {state: {...(prior.length && {prior}), prompt: event.text}, questions: {role}}, {
           apiKey: keyFile(engine), signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), maxRetries: 0,
           fetch: (url, init) => fetch(url, {...init, redirect: 'error'}),
         });
@@ -133,13 +179,9 @@ export default function register(pi: ExtensionAPI, engine: string) {
         const note = outcome && `${engine}: ${outcome.note}`;
         if (result.usage) pi.appendUsage({kind: 'role', provider: model.provider, model: model.id, usage: result.usage, note});
         else if (note) ctx.ui.notify(note, 'info');
-        if (outcome?.role) return outcome.role;
-        if (note) reason = `Ambiguous request: choose a role — ${note}`;
+        if (outcome?.role === 'general') pi.appendEntry(intent, {engine, digest: digest(event.text)});
+        return outcome?.role;
       } catch { /* Do not print transport exceptions or request data. */ }
-    }
-    if (ctx.mode === 'tui' && !signal.aborted) {
-      const selected = await ctx.ui.select(reason, roles, {signal});
-      if (selected && roles.includes(selected)) return selected;
     }
   };
 }
