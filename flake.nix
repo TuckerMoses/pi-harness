@@ -44,7 +44,7 @@
         export TEST_INTERCOM=${extensions.intercom}/index.ts
         export TEST_CONTEXT=${extensions.context}/pi/index.js
         export TEST_BILLION=${extensions.billion}/dist/agent/billion-context.js
-        export TEST_FOLD=${./extensions/fold-reads.ts}
+        export TEST_FOLD=${./extensions/fold-reads.ts} TEST_RENDER=${extensions.pi-better-render} TEST_TIDY=${extensions.pi-tidy}
         ${pkgs.python3.withPackages (p: [ p.pyte ])}/bin/python3 -B -m unittest discover -s ${./tests} -v
         touch "$out"
       '';

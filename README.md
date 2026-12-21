@@ -12,7 +12,7 @@ pi --role lead                   # coordinate supervised workers
 pi --session /path/to/file.jsonl
 ```
 
-Assigned roles stay fixed. With Decisions enabled, unclear or general requests stay read-only and provisional until a specialist is identified or you pin `/role ROLE`. After a policy change, [recover the same role](NATIVE.md#session-recovery) in place. Optional [automatic approvals](NATIVE.md#optional-automatic-approvals) use subscription Luna for shell and worker requests. [Read folding](NATIVE.md#folding-reads-in-the-terminal) and [contextual `/btw` threads](NATIVE.md#side-questions) work in ordinary Pi.
+Assigned roles stay fixed. With Decisions enabled, unclear or general requests stay read-only and provisional until a specialist is identified or you pin `/role ROLE`. After a policy change, [recover the same role](NATIVE.md#session-recovery) in place. Optional [automatic approvals](NATIVE.md#optional-automatic-approvals) use subscription Luna for shell and worker requests. [Rich Markdown, turn or read folding](NATIVE.md#terminal-rendering-and-folding) and [contextual `/btw` threads](NATIVE.md#side-questions) work in ordinary Pi.
 
 Between turns use `/model` and `/thinking` to change the current session without changing defaults. Use Enter to select; Ctrl+S explicitly saves a Pi default. See [native setup and limitations](NATIVE.md), [role map and workflow](PROJECT.md) and [project memory](MEMORY.md). Shell and file access are real, not sandboxed.
 

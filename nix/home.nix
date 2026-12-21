@@ -55,6 +55,8 @@ in {
     btw.enable = lib.mkEnableOption "load pi-btw for contextual tool-free side threads on OpenAI subscription models";
     lowVerbosity = lib.mkEnableOption "concise replies without reducing reasoning effort";
     foldReads = lib.mkEnableOption "fold consecutive successful text inspections in the Pi TUI";
+    tidy = lib.mkEnableOption "group calls and fold completed turns with pi-tidy instead of foldReads";
+    betterRender = lib.mkEnableOption "render assistant Markdown with text-only pi-better-render in the Pi TUI";
     browser.enable = lib.mkEnableOption "pi-bench with isolated public static demo review in Chromium (x86_64 Linux)";
     team.references = lib.mkOption {
       type = lib.types.attrsOf lib.types.path;
@@ -80,11 +82,20 @@ in {
       assertion = !(capture || recovery || autoMode || cfg.native.fable || cfg.native.router != "local") || cfg.native.enable;
       message = "Capture, recovery, auto mode, Fable and Decisions require native roles.";
     } {
+      assertion = !(cfg.tidy && cfg.foldReads);
+      message = "Use either tidy or foldReads, not both.";
+    } {
       assertion = !panes || cfg.native.enable;
       message = "Herdr requires native roles.";
     }];
     home.file = lib.optionalAttrs cfg.btw.enable {
         ".pi/agent/extensions/pi-btw".source = extensions.pi-btw;
+      }
+      // lib.optionalAttrs cfg.tidy {
+        ".pi/agent/extensions/pi-tidy".source = extensions.pi-tidy;
+      }
+      // lib.optionalAttrs cfg.betterRender {
+        ".pi/agent/extensions/pi-better-render".source = extensions.pi-better-render;
       }
       // lib.optionalAttrs cfg.foldReads {
         ".pi/agent/extensions/fold-reads.ts".source = ../extensions/fold-reads.ts;

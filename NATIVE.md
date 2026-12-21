@@ -18,12 +18,14 @@ programs.pi-harness = {
   native.capture = true;            # optional; preview noisy native results
   native.recovery = true;           # optional; current-branch history after compaction
   lowVerbosity = true;              # optional; reasoning effort is independent
-  foldReads = true;                 # optional; TUI only, Ctrl+O for details
+  betterRender = true;              # optional; text-only Markdown and code blocks
+  tidy = true;                      # optional; group calls and fold settled turns
+  # foldReads = true;               # lighter alternative to tidy, not an add-on
   btw.enable = true;                # optional; contextual, tool-free side thread
 };
 ```
 
-Review collisions before activating: `.pi/agent/agents`, `.pi/agent/extensions/{pi-harness,subagent/config.json,pi-permission-system/config.json}`, optional `extensions/{low-verbosity.ts,fold-reads.ts,pi-btw}` and `herdr-agents/config.json`. Do not load a second delegation plugin. With optional `team.references`, Home Manager appends exact document links to a Home Manager **text** `AGENTS.md`; supply only non-secret documents. An optional `project.frontendDesign` is disclosed in Frontend instructions. Store paths are world-readable. Do not put account state in Nix.
+Review collisions before activating: `.pi/agent/agents`, `.pi/agent/extensions/{pi-harness,subagent/config.json,pi-permission-system/config.json}`, optional `extensions/{low-verbosity.ts,fold-reads.ts,pi-tidy,pi-better-render,pi-btw}` and `herdr-agents/config.json`. Do not load a second delegation plugin. With optional `team.references`, Home Manager appends exact document links to a Home Manager **text** `AGENTS.md`; supply only non-secret documents. An optional `project.frontendDesign` is disclosed in Frontend instructions. Store paths are world-readable. Do not put account state in Nix.
 
 Pi owns `settings.json` and `auth.json`. Merge these fields into settings yourself, retaining the rest; do not replace the file with this fragment. Review existing trusted project grants, packages, startup extensions, agents, MCP and provider configuration separately. Previously granted trust can override the fallback. The role check rejects model and MCP override files, certain project configs and incompatible settings; it cannot suppress code Pi already loaded.
 
@@ -91,7 +93,15 @@ Writer roles can edit without confirmation per file. Shell and model-requested d
 - The reviewer receives the complete proposed tool input, loaded project instructions (up to 4,000 characters per file) and active-context user text and prior tool calls (estimated 4,000 tokens each for user and tool history). It does not include raw tool results. It does not use Gemini or OpenAI Decisions. Treat commands and their arguments as provider-visible. One fast review and, if requested, one structured review consume additional subscription capacity; supplied usage is recorded as `automode`. No automatic retry. Review quality and latency with a real account are not established by the scripted tests.
 - A valid allow releases the ask. A hard denial blocks. Ambiguity, missing review, soft blocks and provider failures leave the decision to the normal approval path (denied without an approver). If the adapter itself fails to load, managed work pauses rather than running without a gate. Explicit authorization requirements for commits, publication and deployment still apply. Do not rely on a model to catch every risky command.
 
-## Folding reads in the terminal
+## Terminal rendering and folding
+
+`betterRender = true` uses the text components of [pi-better-render 0.6.1](https://github.com/JeffeyChou/pi-better-render). Assistant replies, including history, show highlighted code blocks with a language label instead of literal fences, a Copy button in fullscreen, formatted tables and text math. `/better-render status`, `off` and `on` control the display. The package omits the provider context hook, formula images, external TeX, Mermaid execution, dependency installation and font downloads. Original Markdown stays in the conversation and model input.
+
+`tidy = true` uses [pi-tidy 0.14.2](https://github.com/Andy8647/pi-tidy) **instead of** `foldReads`. While running, calls group together and edits stay visible. After a run, intermediate text, thinking, tools **and diffs** fold into a summary with call and failure counts. Prompts and final answers remain visible. `/tidy turn` toggles the latest run, `/tidy turn N` an earlier one, and Ctrl+O expands tool details. Check diffs and failures before accepting work. `/tidy settings` can override the defaults in Pi’s writable settings; `collapseTurns: "off"` keeps grouped calls without folding the whole run. Tidy adds timing, outcome and message IDs as `pi-tidy:turn` metadata, not prompt text.
+
+Both are opt-in and use private Pi UI interfaces. Test them on Pi upgrades. Neither changes the managed policy fingerprint. For a display-only change, use `/reload` between turns after activation; this reloads **all** extensions, so finish any side thread or worker first. For policy changes follow [session recovery](#session-recovery).
+
+### Folding reads in the terminal
 
 `programs.pi-harness.foldReads` collapses consecutive successful text inspections into a line like `3 reads · 1 search · ctrl+o to expand`. Counts are calls, not unique files. A single read keeps its path. Ctrl+O toggles the usual details, including after resume. Failures, images, edits and shell commands remain separate. This changes the display only, not the session file, model input or token use.
 

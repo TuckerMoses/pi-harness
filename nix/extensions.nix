@@ -45,6 +45,57 @@ in {
     cp LICENSE extensions/btw-*.ts "$out/"
     cp extensions/btw.ts "$out/index.ts"
   '';
+  # Tidy owns turn and tool folding; leave assistant code blocks to the
+  # Markdown renderer. Keep errors and worker notices individually visible.
+  pi-tidy = let
+    defaults = builtins.toJSON {
+      collapseTurns = "afterRun";
+      userMessageStyle = "off";
+      finalReplyStyle = "off";
+      icons = false;
+      codeBlocks = false;
+      hexSwatches = false;
+      renderLatex = false;
+      dedupeErrors = false;
+      hideJobNotifications = false;
+    };
+  in pkgs.runCommand "pi-tidy-0.14.2" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/pi-tidy/-/pi-tidy-0.14.2.tgz";
+      hash = "sha512-tm1L3FuprvrdG+IIe4v02oqsTpPY+E4+mBM/FNF6WCk3h2d168Um6BDX8UtooN9KOwR+F7z20xfP7fUaC/s4jQ==";
+    };
+  } ''
+    mkdir "$out"
+    tar xf "$src" --strip-components=1 -C "$out"
+    cd "$out"
+    # Use the same directory entry point as other managed Pi extensions.
+    mv package.json upstream-package.json
+    substituteInPlace src/config.ts \
+      --replace-fail 'function parseConfig(toolbox: any): TidyConfig {' 'function parseConfig(toolbox: any): TidyConfig { toolbox = { ...${defaults}, ...toolbox };' \
+      --replace-fail 'writeFileSync(temp, `''${JSON.stringify(nextRoot, null, 2)}\n`, "utf-8");' 'writeFileSync(temp, `''${JSON.stringify(nextRoot, null, 2)}\n`, { encoding: "utf-8", mode: 0o600, flag: "wx" });'
+    # The slash command changes state after Pi clears the editor. Request a
+    # repaint as a click would, without appending a status row to the chat.
+    substituteInPlace src/turns/turn-lifecycle.ts \
+      --replace-fail 'turn.open = folded(turn);' 'turn.open = folded(turn); ctx.ui.setWidget("pi-tidy:refresh", undefined);'
+    echo 'export { default } from "./src/index.ts";' > index.ts
+  '';
+  # Text-only entry point: no MathJax, resvg native binary, external TeX,
+  # Mermaid module discovery, font downloads or transcript sanitizer.
+  pi-better-render = pkgs.runCommand "pi-better-render-0.6.1" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/pi-better-render/-/pi-better-render-0.6.1.tgz";
+      hash = "sha512-b2R6fc/e/quUMFAeZasqA4sV+2KDbEe6Qeg5OcqhQY+tSpqNsyvSPtisC6P3yjl+qJr8O91t1crXB8MyvsXvOA==";
+    };
+  } ''
+    tar xf "$src" --strip-components=1
+    substituteInPlace src/pi/rich-markdown.ts \
+      --replace-fail 'import { mermaidDiagram } from "./mermaid.ts";' 'const mermaidDiagram = undefined;'
+    mkdir -p "$out/src/"{core,pi}
+    cp -R src/core/{render,state.ts,style.ts,text.ts} "$out/src/core/"
+    cp src/pi/{patch,rich-markdown}.ts "$out/src/pi/"
+    cp LICENSE "$out/"
+    cp ${../extensions/better-render.ts} "$out/index.ts"
+  '';
   live-compact = pkgs.runCommand "pi-live-compact-0.1.8" {
     src = pkgs.fetchurl {
       url = "https://registry.npmjs.org/pi-live-compact/-/pi-live-compact-0.1.8.tgz";
