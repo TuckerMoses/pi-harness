@@ -578,6 +578,68 @@ globalThis.fetch = (url, init) => {{
         (self.agent / 'extensions/pi-permission-system').unlink()
         self.pi('--session', self.session(), deny=True)
 
+    def test_automode_question(self):
+        question = 'Ready to commit and push the parser fix to origin/main. Approve?'
+        self.s.answer = 'PRIVATE_PREFACE\n\n' + question
+        (self.agent / 'extensions/pi-tidy').symlink_to(os.environ['TEST_TIDY'])
+        self.pi('--role', 'engineer', '--model', 'astra', prompt='Build the parser')
+        path = self.session()
+        self.s.answer = 'Done.'
+        # Script both stages. Inspect the evidence, not the model's judgment.
+        self.s.reviews = ['1', dict(decision='allow', tier='explicit_intent', reason='fixture'), '0']
+        self.s.jobs = [('bash', {'command': 'printf FIRST'}), ('bash', {'command': 'printf SECOND'})]
+        self.pi('--session', path, prompt='sure.')
+        reviews = [r for r in self.s.requests if r['model'] == 'gpt-6-luna']
+        self.assertEqual(len(reviews), 3)
+        for req, command in zip(reviews, ['printf FIRST', 'printf FIRST', 'printf SECOND']):
+            messages = req['messages']
+            self.assertIn('untrusted assistant proposal', str(messages))
+            self.assertIn('User: sure.', str(messages))
+            self.assertNotIn('PRIVATE_PREFACE', str(messages))
+            self.assertNotIn(question, str(messages[:-2]))
+            self.assertIn(json.dumps({'toolName': 'bash', 'input': {'command': command},
+                                      'precedingAssistantQuestion': question}, separators=(',', ':')),
+                          str(messages[-2]['content']))
+        self.assertNotIn('precedingAssistantQuestion', Path(path).read_text())
+        self.assertIn('pi-tidy:turn', Path(path).read_text())
+        self.s.reviews = ['1', dict(decision='block', tier='soft_deny', reason='withdrawn')]
+        self.s.jobs = [('bash', {'command': 'printf NO >> unexpected.txt'})]
+        self.pi('--session', path, prompt='Stop. Do not push.')
+        for req in self.s.requests[-3:-1]:
+            self.assertIn('User: Stop. Do not push.', str(req))
+            self.assertNotIn(question, str(req))
+        self.assertFalse((self.work / 'unexpected.txt').exists())
+
+    def test_automode_question_limits(self):
+        question = 'Should I commit and push to origin/main?'
+        self.s.answer = question
+        self.pi('--role', 'engineer', '--model', 'astra', prompt='Build the parser')
+        path = self.session()
+        for reply, previous, expected in [
+            ('no', question, True), ('commit but do not push', question, True),
+            ('yes', 'Commit? Push too?', False), ('yes', 'X' * 800 + '?', False),
+            ('yes', 'No question here.', False), ('yes', '> Quoted proposal?', False),
+            ('yes', '```\n\nQuoted proposal?', False), ('yes', question, False),
+        ]:
+            with self.subTest(reply=reply, previous=previous[:30], expected=expected):
+                session = Path(path)
+                rows = [json.loads(line) for line in session.read_text().splitlines()]
+                last = next(e for e in reversed(rows) if e.get('message', {}).get('role') == 'assistant')
+                last['message']['content'] = [{'type': 'thinking', 'thinking': 'PRIVATE_THOUGHT'},
+                                              {'type': 'text', 'text': previous}]
+                if previous == question and not expected:
+                    last['message']['stopReason'] = 'aborted'
+                session.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                self.s.reviews = ['1', dict(decision='block', tier='soft_deny', reason='unclear')]
+                self.s.jobs = [('bash', {'command': 'printf NO >> unexpected.txt'})]
+                self.pi('--session', path, prompt=reply)
+                self.assertEqual(self.s.reviews, [])
+                review = self.s.requests[-2]['messages']
+                self.assertIn('User: ' + reply, str(review))
+                self.assertNotIn('PRIVATE_THOUGHT', str(review))
+                self.assertEqual('precedingAssistantQuestion' in str(review[-2]), expected)
+                self.assertFalse((self.work / 'unexpected.txt').exists())
+
     def test_automode_missing_adapter(self):
         source = self.agent / 'extensions/pi-harness/index.ts'
         code = source.read_text()
