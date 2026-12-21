@@ -44,6 +44,8 @@ if __name__ == '__main__':
     os.environ['PI_HARNESS_RUNTIME'] = Path(lookup).read_text().split('export PI_HARNESS_RUNTIME=')[1].splitlines()[0]
     sys.path.insert(0, str(src))
     from test_native import RUNTIME, Probe, stage
+    auto = 'pi-automode' in json.loads((Path(RUNTIME['project']) / 'extensions/pi-permission-system/config.json')
+                                      .read_text()).get('authorizerChain', [])
     release = threading.Event()
     (home / 'fixture.txt').write_text('EVIDENCE_OK')
 
@@ -53,6 +55,10 @@ if __name__ == '__main__':
             model = req['model']
             tools = sorted(t['function']['name'] for t in req.get('tools', []))
             text = str(req['messages'])
+            if auto and model == 'gpt-6-luna' and not tools:
+                assert 'TRACE_PARITY' in text and 'subagent' in text
+                server.reviews += 1
+                return self.respond(req, None, '0')
             markers = [key for key in ['SHARED_CONTRACT', 'OWNER_TO_SCOUT', 'SCOUT_REPORT', 'TRACE_PARITY',
                                        'PARENT_PRIVATE', 'Keep one writer', 'Locate evidence'] if key in text]
             print(model, tools, markers, flush=True)
@@ -80,9 +86,10 @@ if __name__ == '__main__':
 
     with ThreadingHTTPServer(('127.0.0.1', 0), Capture) as server:
         server.history = []
+        server.reviews = 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
         (home / '.pi/agent/AGENTS.md').unlink(missing_ok=True)
-        agent = stage(home, server.server_port, approved=True)
+        agent = stage(home, server.server_port, approved=not auto)
         (agent / 'extensions/herdr-agent-state.ts').symlink_to(RUNTIME['herdr'])
         (agent / 'herdr-agents').mkdir()
         (agent / 'herdr-agents/config.json').write_text(json.dumps({
@@ -114,7 +121,8 @@ if __name__ == '__main__':
             assert all('PARENT_PRIVATE' not in flags and 'SHARED_CONTRACT' in flags and 'Locate evidence' in flags
                        and set(tools) == {'read', 'grep', 'ls', 'find', 'caller_ping', 'subagent_done'}
                        for tools, flags in workers)
-            print('PASS: isolated owner-to-child and child-to-parent delivery')
+            assert server.reviews == int(auto)
+            print('PASS: isolated owner-to-child and child-to-parent delivery, auto reviews:', server.reviews)
         except Exception:
             for item in panes():
                 print(herdr('pane', 'read', item['pane_id'], '--source', 'recent-unwrapped', '--lines', '40', raw=True)[-1700:])

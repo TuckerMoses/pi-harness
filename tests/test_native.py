@@ -20,18 +20,26 @@ class Local(Probe):
         if self.path.endswith('/decisions'):
             return self.server.decision(self, req)
         self.server.requests.append(req)
+        if hasattr(self.server, 'reviews') and req['model'] == 'gpt-6-luna':
+            review = self.server.reviews.pop(0)
+            if review is None:
+                return self.send_error(503, 'synthetic failure')
+            if isinstance(review, dict):
+                return self.respond(req, ('classifier_decision', review), '')
+            return self.respond(req, None, review)
         call = None
         if self.server.jobs and req['model'] == 'gpt-6.3-astra':
             call = self.server.jobs.pop(0)
         self.respond(req, call, getattr(self.server, 'answer', 'RESULT-' + req['model']))
 
 
-def stage(home, port, approved=False, baseline=False, fable=False, decisions=False):
+def stage(home, port, approved=False, baseline=False, fable=False, decisions=False, auto=False):
     agent = home / '.pi/agent'
     ext = agent / 'extensions/pi-harness'
     ext.mkdir(parents=True)
     policy = home / 'fixture-policy'
-    shutil.copytree(os.environ['TEST_BASELINE_PROJECT'] if baseline else RUNTIME['project'], policy)
+    project = os.environ['TEST_BASELINE_PROJECT'] if baseline else RUNTIME['project']
+    shutil.copytree(os.environ['TEST_AUTO_PROJECT'] if auto else project, policy)
     for file in [policy, *policy.rglob('*')]:
         file.chmod(0o700 if file.is_dir() else 0o600)
     for name in ['agents', 'extensions/subagent', 'extensions/pi-permission-system']:
@@ -50,6 +58,8 @@ def stage(home, port, approved=False, baseline=False, fable=False, decisions=Fal
     }}}))
     # Only the disposable copy allows loopback models.json and fixture key instead of OAuth.
     package = 'TEST_FABLE_NATIVE' if fable else 'TEST_BASELINE' if baseline else 'TEST_NATIVE'
+    if auto:
+        package = 'TEST_AUTO'
     if decisions:
         package = 'TEST_DECISIONS'
         shutil.copyfile(Path(os.environ[package]) / 'router', ext / 'router')
@@ -84,7 +94,8 @@ class Native(unittest.TestCase):
         self.s.history = self.s.requests
         threading.Thread(target=self.s.serve_forever, daemon=True).start()
         self.addCleanup(self.s.shutdown)
-        self.agent = stage(self.home, self.s.server_port, approved=True,
+        auto = self._testMethodName.startswith('test_automode')
+        self.agent = stage(self.home, self.s.server_port, approved=not auto, auto=auto,
                            baseline=self._testMethodName == 'test_context_baseline',
                            fable=self._testMethodName == 'test_native_fable',
                            decisions=self._testMethodName.startswith('test_decisions'))
@@ -499,6 +510,103 @@ globalThis.fetch = (url, init) => {{
             self.assertEqual({t['function']['name'] for t in r['tools']}, {'read', 'ls', 'find', 'grep'})
             role = 'scout' if i == 5 else 'reviewer'
             self.assertIn(resolve(role)['prompt'], str(r))
+
+    def test_recover_legacy(self):
+        self.pi('--role', 'reviewer', '--model', 'astra', prompt='ORIGINAL_REQUEST')
+        path = Path(self.session())
+        entries = list(map(json.loads, path.read_text().splitlines()))
+        sid = entries[0]['id']
+        legacy = self.home / 'legacy.jsonl'
+        rows = [e.copy() for e in entries if e['type'] != 'custom']
+        for prev, row in zip(rows, rows[1:]):
+            row['parentId'] = prev.get('id') if prev['type'] != 'session' else None
+        legacy.write_text(''.join(json.dumps(e) + '\n' for e in rows))
+        self.pi('--session', str(legacy), deny=True)
+        self.pi('--session', str(legacy), '--role', 'reviewer', '--adopt-role-for', 'wrong', deny=True)
+        self.pi('--session', str(legacy), '--adopt-role-for', sid, deny=True)
+        self.pi('--session', str(legacy), '--role', 'reviewer', '--adopt-role-for', sid)
+        req = self.pi('--session', str(legacy))
+        self.assertIn('ORIGINAL_REQUEST', str(req))
+        self.assertNotIn('write', {t['function']['name'] for t in req['tools']})
+        source = self.agent / 'extensions/pi-harness/index.ts'
+        source.write_text(source.read_text() + '\n// changed policy\n')
+        self.pi('--session', str(path), '--role', 'engineer', '--adopt-role-for', sid, deny=True)
+        self.pi('--session', str(path), '--role', 'reviewer', '--adopt-role-for', sid)
+        req = self.pi('--session', str(path))
+        self.assertEqual(req['model'], 'gpt-6.3-astra')
+        self.assertNotIn('write', {t['function']['name'] for t in req['tools']})
+        # Older role histories may have no selection entry. Neither a foreign
+        # workspace nor a worker session can be adopted by a direct process.
+        role = next(e for e in entries if e.get('customType') == 'pi-harness:role/v1')
+        original = role['data'].copy()
+        # A role in a sibling is not authority to adopt the unmarked branch.
+        sibling = [rows[0], role, *rows[1:]]
+        path.write_text(''.join(json.dumps(e) + '\n' for e in sibling))
+        self.pi('--session', str(path), '--role', 'engineer', '--adopt-role-for', sid, deny=True)
+        for field in [{'child': True}, {'cwd': '/other'}]:
+            role['data'] = dict(original, **field)
+            path.write_text(''.join(json.dumps(e) + '\n' for e in entries))
+            self.pi('--session', str(path), '--role', 'reviewer', '--adopt-role-for', sid, deny=True)
+        role['data'] = original
+        entry = next(e for e in entries if e.get('customType') == 'pi-harness:selection/v1')
+        entry['customType'] = 'pi-harness:role/v2'
+        path.write_text(''.join(json.dumps(e) + '\n' for e in entries))
+        self.pi('--session', str(path), '--role', 'reviewer', '--adopt-role-for', sid, deny=True)
+        entry['customType'] = 'unrelated'
+        path.write_text(''.join(json.dumps(e) + '\n' for e in entries))
+        self.pi('--session', str(path), deny=True)
+        req = self.pi('--session', str(path), '--role', 'reviewer', '--adopt-role-for', sid)
+        self.assertEqual(req['model'], 'gpt-6.2-sol')
+
+    def test_automode_shell(self):
+        self.s.reviews = ['0', 'invalid', '1', dict(decision='block', tier='hard_deny', reason='test')]
+        self.s.jobs = [('bash', {'command': 'printf APPROVED'}), ('bash', {'command': 'printf UNREVIEWED'}),
+                       ('bash', {'command': 'printf nope >> ~/.bashrc'}), ('read', {'path': 'hidden.key'}),
+                       ('bash', {'command': 'printf DISALLOWED'})]
+        (self.work / 'hidden.key').write_text('NO_DISCLOSURE')
+        self.pi('--role', 'engineer', '--model', 'astra', prompt='run the local checks')
+        replies = [r['messages'][-1] for r in self.s.requests if r['model'] == 'gpt-6.3-astra'][1:]
+        self.assertEqual(len(replies), 5, str(replies)[:400])
+        self.assertIn('APPROVED', str(replies[0]), str(replies)[:650])
+        self.assertNotIn('UNREVIEWED', str(replies[1]))
+        self.assertFalse((self.home / '.bashrc').exists())
+        self.assertNotIn('NO_DISCLOSURE', str(self.s.requests))
+        self.assertEqual(self.s.reviews, [])
+        self.assertIn('pi-automode', str(replies[-1]))
+        self.assertEqual(Path(self.session()).read_text().count('"kind":"automode"'), 4)
+        # A change to the permission configuration must fail before any model call.
+        (self.agent / 'extensions/pi-permission-system').unlink()
+        self.pi('--session', self.session(), deny=True)
+
+    def test_automode_missing_adapter(self):
+        source = self.agent / 'extensions/pi-harness/index.ts'
+        code = source.read_text()
+        adapter = code.split("const auto = '")[1].split("'")[0]
+        source.write_text(code.replace(adapter, './missing-auto.ts'))
+        self.pi('--role', 'engineer', deny=True)
+
+    def test_automode_defer(self):
+        # No operator in JSON mode. A failed request, soft block or malformed
+        # decision must not run the command or trigger a hidden retry.
+        self.s.reviews = [None, '1', dict(decision='block', tier='soft_deny', reason='ask'),
+                          '1', dict(decision='allow', tier='soft_deny', reason='invalid')]
+        self.s.jobs = [('bash', {'command': f'printf {i} >> unexpected.txt'}) for i in range(3)]
+        self.pi('--role', 'engineer', '--model', 'astra', prompt='CHECK_FIXTURE')
+        reviews = [r for r in self.s.requests if r['model'] == 'gpt-6-luna']
+        self.assertEqual(len(reviews), 5)
+        self.assertTrue(all('SHARED_CONTRACT' in str(r) and 'CHECK_FIXTURE' in str(r) for r in reviews))
+        self.assertEqual(self.s.reviews, [])
+        self.assertFalse((self.work / 'unexpected.txt').exists())
+
+    def test_automode_delegation(self):
+        self.s.reviews = ['1', dict(decision='allow', tier='allow', reason='test')]
+        job = {'agent': 'reviewer', 'task': 'Check the public interface', 'async': False}
+        self.s.jobs = [('subagent', dict(job, model='unapproved')), ('subagent', job)]
+        self.pi('--role', 'lead', prompt='delegate a review')
+        self.assertEqual(self.s.reviews, [])
+        children = [r for r in self.s.requests if r['model'] == 'gpt-6.2-sol']
+        self.assertEqual(len(children), 1)
+        self.assertEqual({t['function']['name'] for t in children[0]['tools']}, {'read', 'ls', 'grep', 'find'})
 
     def test_changed_extension_and_missing_oauth(self):
         self.pi('--role', 'review')

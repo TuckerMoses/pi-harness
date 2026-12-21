@@ -1,5 +1,5 @@
 # Native worker definitions and permission files. No separate agent home.
-{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, capture ? false, recovery ? false }:
+{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, autoMode ? false, capture ? false, recovery ? false }:
 let
   inherit (pkgs) lib;
   profiles = builtins.fromJSON (builtins.readFile ../lib/profiles.json);
@@ -84,6 +84,7 @@ let
   # Application policy, NOT an OS boundary. Project workers never have a shell.
   # The operator approves delegation to a writer, not each individual file edit.
   permissions = json "team-permissions.json" {
+    authorizerChain = lib.optional autoMode "pi-automode";
     permission = {
       "*" = "ask";
       path = {

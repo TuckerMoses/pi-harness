@@ -32,7 +32,7 @@ class Fold(unittest.TestCase):
         env = dict(HOME=str(fixture.home), TMPDIR=str(fixture.home), PATH=RUNTIME['tools'] + ':' + RUNTIME['git'],
                    SHELL=RUNTIME['shell'], TERM='xterm-256color', LANG='C.UTF-8', PI_OFFLINE='1')
 
-        def terminal(width, *args):
+        def terminal(width, *args, recover=False):
             screen = pyte.Screen(width, 60)
             stream = pyte.ByteStream(screen)
             fd, slave = pty.openpty()
@@ -44,11 +44,11 @@ class Fold(unittest.TestCase):
             finally:
                 os.close(slave)
             try:
-                def expect(text):
+                def expect(text, visible=True):
                     deadline = time.monotonic() + 8
-                    while text not in '\n'.join(screen.display):
+                    while (text in '\n'.join(screen.display)) != visible:
                         if time.monotonic() > deadline or proc.poll() is not None:
-                            self.fail(f'Missing {text}: ' + '\n'.join(row.rstrip() for row in screen.display))
+                            self.fail(f'Expected {text} visible={visible}: ' + '\n'.join(row.rstrip() for row in screen.display))
                         if select.select([fd], [], [], .1)[0]:
                             data = os.read(fd, 65536)
                             if b'\033[?u' in data:
@@ -64,6 +64,17 @@ class Fold(unittest.TestCase):
                         ('grep', {'pattern': 'extra', 'path': 'page0'}), ('read', {'path': 'missing.txt'})]
                     fixture.s.answer = 'INSPECTED_ALL'
                     os.write(fd, b'build a UI\r')
+                if recover:
+                    expect('/role recover frontend')
+                    os.write(fd, b'/role recover frontend\r')
+                    expect('Resume as frontend under current policy?')
+                    os.write(fd, b'\x1b')
+                    expect('Resume as frontend under current policy?', visible=False)
+                    expect('/role recover frontend')
+                    os.write(fd, b'/role recover frontend\r')
+                    expect('Resume as frontend under current policy?')
+                    os.write(fd, b'\r')
+                    expect('Recovered frontend')
                 expect('INSPECTED_ALL')
                 expect('3 reads · 1 search')
                 expect('missing.txt')
@@ -78,5 +89,14 @@ class Fold(unittest.TestCase):
                 proc.wait()
 
         terminal(142)
-        terminal(77, '--session', fixture.session())
+        path = fixture.session()
+        terminal(77, '--session', path)
+        # An upgrade should be recoverable in the same TUI, without an answer
+        # or classifier request, and persist even if the user exits immediately.
+        source = fixture.agent / 'extensions/pi-harness/index.ts'
+        source.write_text(source.read_text() + '\n// new generation\n')
+        count = len(fixture.s.requests)
+        terminal(122, '--session', path, recover=True)
+        self.assertEqual(len(fixture.s.requests), count)
+        self.assertEqual(fixture.pi('--session', path)['model'], 'gpt-6.3-astra')
         self.assertEqual(len(fixture.calls), 2)

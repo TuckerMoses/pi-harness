@@ -19,6 +19,9 @@
       bench = import ./nix/runtime.nix runtime;
       native = import ./nix/native.nix { inherit pkgs extensions; runtime = bench.nativeRuntime; };
       native-fable = import ./nix/native.nix { inherit pkgs extensions bridge; runtime = bench.nativeRuntime; };
+      autoProject = import ./nix/policy.nix { inherit pkgs extensions; autoMode = true; };
+      autoRuntime = import ./nix/runtime.nix (runtime // { project = autoProject; });
+      autoNative = import ./nix/native.nix { inherit pkgs extensions; runtime = autoRuntime.nativeRuntime; autoMode = true; };
       baseline = { capture = true; recovery = true; };
       baselineProject = import ./nix/policy.nix (baseline // { inherit pkgs extensions; });
       baselineRuntime = import ./nix/runtime.nix (runtime // { project = baselineProject; });
@@ -31,6 +34,7 @@
         mkdir -p "$HOME"
         export PI_HARNESS_RUNTIME=${bench.runtime} TEST_BENCH=${bench}/bin/pi-bench TEST_NATIVE=${native} TEST_LOW=${./extensions/low-verbosity.ts}
         export TEST_FABLE_NATIVE=${native-fable}
+        export TEST_AUTO=${autoNative} TEST_AUTO_PROJECT=${autoProject}
         export TEST_DECISIONS=${import ./nix/native.nix { inherit pkgs extensions; runtime = bench.nativeRuntime; router = "gemini"; }}
         export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.pi-btw}

@@ -50,12 +50,14 @@ export default async function native(pi: ExtensionAPI) {
   let pending: Partial<Selection> = {};
   let currentModel = ''; // Also distinguish automatic thinking changes before first-prompt routing.
   pi.registerFlag('role', { type: 'string', description: 'Select a managed role before the first prompt' });
+  pi.registerFlag('adopt-role-for', { type: 'string', description: 'Recover this exact session ID with --role under current policy' });
+  let recoveryHint = '';
 
   function stop(ctx: ExtensionContext, reason: string) {
     active = undefined;
     blocked = 'Role blocked: ' + reason;
     pi.setActiveTools([]);
-    ctx.ui.setStatus(tag, 'Role blocked');
+    ctx.ui.setStatus(tag, recoveryHint || 'Role blocked · /role for details');
     ctx.ui.notify(blocked, 'error');
     if (!ctx.hasUI) console.error(blocked);
   }
@@ -128,7 +130,7 @@ export default async function native(pi: ExtensionAPI) {
       throw Error('Destination context too small. Compact on the current model before switching.');
   }
 
-  async function choose(ctx: ExtensionContext, role: string, text = '', saved?: Selection, provisional = false) {
+  async function choose(ctx: ExtensionContext, role: string, text = '', saved?: Selection, provisional = false, migrate = false) {
     applying = true;
     try {
       const spec = lookup(ctx, role, text, {...saved, ...pending});
@@ -152,8 +154,9 @@ export default async function native(pi: ExtensionAPI) {
       if (actual.some(name => !spec.tools.includes(name)) || spec.tools.some(name =>
         !actual.includes(name) && name !== 'bg_wait'))
         throw Error('Unavailable or unexpected tools: ' + actual.join(', '));
-      if (!saved) pi.appendEntry(tag, {role: spec.role, requested: role, policy, cwd: ctx.cwd, child, provisional});
-      remember(ctx, spec, saved?.model !== spec.model || saved?.effort !== spec.effort ||
+      if (!saved || migrate) pi.appendEntry(tag, {role: spec.role, requested: role, policy, cwd: ctx.cwd, child, provisional});
+      recoveryHint = '';
+      remember(ctx, spec, migrate || saved?.model !== spec.model || saved?.effort !== spec.effort ||
         (provisional && Object.keys(pending).length > 0));
       routeFailed = false;
       if (!provisional) pending = {};
@@ -166,32 +169,58 @@ export default async function native(pi: ExtensionAPI) {
     routing = undefined;
   }
   pi.on('session_shutdown', cancelRouting);
-  async function restore(ctx: ExtensionContext, launch = false) {
+  async function restore(ctx: ExtensionContext, launch = false, confirmedRole?: string) {
     cancelRouting();
+    // A mistyped role must not strand a previously recoverable session.
+    if (!confirmedRole) recoveryHint = '';
     routeFailed = false;
     active = undefined;
     blocked = '';
     pi.setActiveTools([]);
     currentModel = ref(ctx.model);
-    try { pending = launch && !child ? launchSelection() : {}; }
+    try { if (!confirmedRole) pending = launch && !child ? launchSelection() : {}; }
     catch (error) { return stop(ctx, String(error)); }
-    const branch = ctx.sessionManager.getBranch();
-    const marker = branch.findLast(e => e.type === 'custom' && e.customType === tag);
+    const session = ctx.sessionManager;
+    const branch = session.getBranch();
+    const marker = branch.findLast(e => e.type === 'custom' && e.customType.startsWith('pi-harness:role/'));
+    if (marker?.type === 'custom' && marker.customType !== tag)
+      return stop(ctx, 'Unsupported role record. Use the matching policy version.');
     const requested = pi.getFlag('role');
+    const target = launch ? pi.getFlag('adopt-role-for') : undefined;
+    const canRecover = !child && !process.env.PI_HERDR_AGENTS_SESSION && !process.env.PI_SUBAGENT_AGENT &&
+      !!session.getSessionFile() && session.getHeader()?.cwd === ctx.cwd;
+    if (target !== undefined && (!canRecover || !requested || target !== session.getSessionId()))
+      return stop(ctx, 'Recovery requires the exact session ID, original directory and explicit --role.');
+    const recoverAs = confirmedRole ?? (target ? String(requested) : undefined);
+    if (target && !marker && !branch.some(e => e.type === 'message'))
+      return stop(ctx, 'No history to recover. Resume the original session.');
+    function offer(reason: string, role: string) {
+      if (canRecover) recoveryHint = `Role paused · /role recover ${role}`;
+      stop(ctx, reason + (recoveryHint ? ` Run /role recover ${role} to use current policy.` : ' Check the original workspace and worker identity.'));
+    }
     if (marker?.type === 'custom') {
       const saved = marker.data as any;
       const provisional = saved?.provisional === true && saved.role === 'general' && !child && !!decisions;
-      if (!saved?.role || saved.child !== child || saved.policy !== policy || saved.cwd !== ctx.cwd ||
-          (!provisional && requested && requested !== saved.role && requested !== saved.requested))
-        return stop(ctx, 'Role, policy or workspace changed. Start a new session.');
-      const entry = branch.findLast(e => e.type === 'custom' && e.customType === choiceTag);
+      if (typeof saved?.role !== 'string' || !/^[a-z]+$/.test(saved.role) || saved.child !== child || saved.cwd !== ctx.cwd ||
+          typeof saved.policy !== 'string' || !/^[a-f0-9]{64}$/.test(saved.policy))
+        return stop(ctx, 'Invalid role record, workspace or worker identity. Resume in the original environment.');
+      if (!provisional && requested && requested !== saved.role && requested !== saved.requested)
+        return stop(ctx, `This session is locked to ${saved.role}. Resume without --role.`);
+      const entry = branch.slice(branch.indexOf(marker) + 1).findLast(e => e.type === 'custom' && e.customType === choiceTag);
       const selection = entry?.type === 'custom' ? entry.data as Selection & {overrides?: Partial<Selection>} : undefined;
-      if (!selection?.model || !selection.effort) return stop(ctx, 'Missing managed selection');
-      if (provisional) pending = {...selection.overrides, ...pending};
-      await choose(ctx, saved.role, '', {model: selection.model, effort: selection.effort}, provisional);
-      if (provisional && requested && !blocked) await choose(ctx, String(requested));
+      const missing = !selection?.model || !selection.effort;
+      const migrate = saved.policy !== policy || missing;
+      if (migrate && (!canRecover || recoverAs !== saved.role))
+        return offer(missing ? 'Missing managed selection; recovery uses role defaults.' : 'Policy changed.', saved.role);
+      if (provisional) pending = {...selection?.overrides, ...pending};
+      await choose(ctx, saved.role, '', missing ? undefined : {model: selection.model, effort: selection.effort}, provisional, migrate);
+      if (provisional && requested && !blocked && !migrate) await choose(ctx, String(requested));
     } else if (branch.some(e => e.type === 'message')) {
-      stop(ctx, 'No managed role in this history. Start a new session.');
+      // Never infer authority from prose, or borrow the role of a sibling branch.
+      const otherRole = session.getEntries().some(e => e.type === 'custom' && e.customType.startsWith('pi-harness:role/'));
+      if (otherRole) return stop(ctx, 'No role on this branch. Return to a managed branch with /tree.');
+      if (!canRecover || !recoverAs) return offer('No managed role. Choose a trusted role; general is read-only.', 'general');
+      await choose(ctx, recoverAs);
     } else if (child) await choose(ctx, process.env.PI_SUBAGENT_AGENT || '');
     else if (requested) await choose(ctx, String(requested));
     else ctx.ui.setStatus(tag, decisions ? `Role: auto (${engine})` : 'Role: auto');
@@ -243,8 +272,22 @@ export default async function native(pi: ExtensionAPI) {
     } finally { applying = false; }
   });
   pi.registerCommand('role', {
-    description: 'Show routing scores or pin a role while automatic routing is unresolved',
+    description: 'Show role, pin an unresolved role, or recover a paused session with /role recover ROLE',
     async handler(args, ctx) {
+      const recovery = /^recover\s+([a-z]+)$/.exec(args.trim());
+      if (recovery && recoveryHint && ctx.mode === 'tui') {
+        if (applying || routing || !ctx.isIdle() || ctx.hasPendingMessages()) return ctx.ui.notify('Recover between turns', 'warning');
+        const id = ctx.sessionManager.getSessionId(), leaf = ctx.sessionManager.getLeafId();
+        const role = recovery[1];
+        if (!await ctx.ui.confirm(`Resume as ${role} under current policy?`,
+          'Only recover trusted history. Existing roles stay fixed. Missing selections use role defaults. Writers can edit files. The next prompt sends history to the selected model.')) return;
+        if (id !== ctx.sessionManager.getSessionId() || leaf !== ctx.sessionManager.getLeafId() || !recoveryHint ||
+            applying || routing || !ctx.isIdle() || ctx.hasPendingMessages()) return;
+        await restore(ctx, false, role);
+        if (active) ctx.ui.notify(`Recovered ${roleName(active)}. Review /model before sending a prompt.`, 'info');
+        return;
+      }
+      if (args.trim().startsWith('recover')) return ctx.ui.notify(recoveryHint || blocked || 'No recovery needed', 'info');
       if (blocked || (active && !active.provisional) || !args.trim()) {
         const status = blocked || (routeFailed ? 'Choose /role ROLE' : active ? roleName(active) : 'auto');
         const receipt = ctx.sessionManager.getBranch().findLast(e => e.type === 'usage' && e.kind === 'role');
@@ -283,7 +326,10 @@ export default async function native(pi: ExtensionAPI) {
       }
       if (!active || role !== 'general') await choose(ctx, role, '', undefined, role === 'general');
     } else if (!active && !blocked) await choose(ctx, '', event.text);
-    if (!active) return {action: 'handled'};
+    if (!active) {
+      if (blocked && ctx.hasUI) ctx.ui.notify(blocked, 'warning');
+      return {action: 'handled'};
+    }
     if (ref(ctx.model) !== active.model || pi.getThinkingLevel() !== active.effort) {
       stop(ctx, 'Unconfirmed model or effort change. Resume the session.');
       return {action: 'handled'};
@@ -304,7 +350,17 @@ export default async function native(pi: ExtensionAPI) {
         return {block: true, reason: 'Use a named worker and only these fields: ' + keys.join(', ')};
     }
   });
-  permissions(pi);
+  const auto = '@auto@';
+  if (auto && !child) {
+    const checkReviewer = (ctx: ExtensionContext, model: string) => lookup(ctx, 'general', '', {model, effort: 'low'});
+    // Keep the input and tool guards registered even if the optional adapter
+    // fails during startup. Never continue with a partially registered gate.
+    try { (await import(auto)).default(pi, permissions, checkReviewer); }
+    catch {
+      pi.on('session_start', (_, ctx) => stop(ctx, 'Auto review unavailable. Repair the installation or disable native.autoMode.'));
+      return;
+    }
+  } else permissions(pi);
   if (!child) {
     if (decisions) {
       try {

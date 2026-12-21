@@ -117,6 +117,23 @@ in {
     npmDepsHash = "sha256-YZe5ECaDs0ieXIe7sX4483FVztKjKcbAr/eDzzjKvu4=";
   };
   permissions = import ./permissions.nix { inherit pkgs; };
+  automode = pkgs.runCommand "pi-automode-1.18.0" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/@czottmann/pi-automode/-/pi-automode-1.18.0.tgz";
+      hash = "sha512-AD72eLJOT75WzeJDtvGKQIkQJMw4xE1fYVJp8kvHR1wBOoW3MKtocDzcU6gkfZLAnUE61irkQ4K3teJz3tcR0g==";
+    };
+    parser = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/unbash/-/unbash-4.0.10.tgz";
+      hash = "sha512-b7zoBQvpWp0vuN5q2vK2RRBR2SvuruQAs50DApdDveBSn3eSYd84IaHodFqQIMlvY9K2VnyBUEXgwOBuGU9GBg==";
+    };
+  } ''
+    mkdir -p "$out/node_modules/unbash"
+    tar xf "$src" -C "$out" --strip-components=1
+    tar xf "$parser" -C "$out/node_modules/unbash" --strip-components=1
+    substituteInPlace "$out/extensions/auto-mode/classifier.ts" \
+      --replace-fail 'options.maxAttempts ?? 2' 'options.maxAttempts ?? 1' \
+      --replace-fail 'const requestOptions = withSessionHeaders(model, {' 'const requestOptions = withSessionHeaders(model, { maxRetries: 0,'
+  '';
   nicobailon = npm {
     pname = "pi-subagents";
     version = "0.90.0";

@@ -11,12 +11,12 @@ let
   references = lib.mapAttrs (_: document) cfg.team.references;
   frontendDesign = if cfg.project.frontendDesign == null then null else document cfg.project.frontendDesign;
   panes = cfg.native.backend == "herdr";
-  inherit (cfg.native) capture recovery;
-  project = import ./policy.nix { inherit pkgs extensions references frontendDesign panes capture recovery; };
+  inherit (cfg.native) capture recovery autoMode;
+  project = import ./policy.nix { inherit pkgs extensions references frontendDesign panes capture recovery autoMode; };
   bench = import ./runtime.nix (runtime // { inherit project frontendDesign; }
     // lib.optionalAttrs cfg.browser.enable { inherit preview; });
   native = import ./native.nix {
-    inherit pkgs extensions panes capture recovery;
+    inherit pkgs extensions panes capture recovery autoMode;
     inherit (cfg.native) router;
     runtime = bench.nativeRuntime;
     bridge = if cfg.native.fable then runtime.bridge else null;
@@ -41,6 +41,7 @@ in {
     native.fable = lib.mkEnableOption "explicit Fable selection in direct sessions (requires Claude Max/Ultra with extra usage disabled)";
     native.capture = lib.mkEnableOption "bounded previews and branch-local paging for oversized native results in direct shell roles";
     native.recovery = lib.mkEnableOption "branch-local reminders and recall after ordinary Pi compaction";
+    native.autoMode = lib.mkEnableOption "pi-automode review of shell and delegation asks via OpenAI subscription Luna";
     native.router = lib.mkOption {
       type = lib.types.enum [ "local" "gemini" "openai" ];
       default = "local";
@@ -76,8 +77,8 @@ in {
         notify < review && review < pause && pause < ceiling);
       message = "Pi usage thresholds require notify < review < pause < ceiling.";
     } {
-      assertion = !(capture || recovery || cfg.native.fable || cfg.native.router != "local") || cfg.native.enable;
-      message = "Capture, recovery, Fable and Decisions require native roles.";
+      assertion = !(capture || recovery || autoMode || cfg.native.fable || cfg.native.router != "local") || cfg.native.enable;
+      message = "Capture, recovery, auto mode, Fable and Decisions require native roles.";
     } {
       assertion = !panes || cfg.native.enable;
       message = "Herdr requires native roles.";
