@@ -31,6 +31,7 @@
         mkdir -p "$HOME"
         export PI_HARNESS_RUNTIME=${bench.runtime} TEST_BENCH=${bench}/bin/pi-bench TEST_NATIVE=${native} TEST_LOW=${./extensions/low-verbosity.ts}
         export TEST_FABLE_NATIVE=${native-fable}
+        export TEST_DECISIONS=${import ./nix/native.nix { inherit pkgs extensions; runtime = bench.nativeRuntime; router = "gemini"; }}
         export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.btw-pi}/extensions/btw.ts
         export JOURNEY_LIB=${./lib} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}

@@ -17,6 +17,8 @@ from profiles import RUNTIME, resolve
 class Local(Probe):
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path.endswith('/decisions'):
+            return self.server.decision(self, req)
         self.server.requests.append(req)
         call = None
         if self.server.jobs and req['model'] == 'gpt-6.3-astra':
@@ -24,7 +26,7 @@ class Local(Probe):
         self.respond(req, call, 'RESULT-' + req['model'])
 
 
-def stage(home, port, approved=False, baseline=False, fable=False):
+def stage(home, port, approved=False, baseline=False, fable=False, decisions=False):
     agent = home / '.pi/agent'
     ext = agent / 'extensions/pi-harness'
     ext.mkdir(parents=True)
@@ -48,6 +50,9 @@ def stage(home, port, approved=False, baseline=False, fable=False):
     }}}))
     # Only the disposable copy allows loopback models.json and fixture key instead of OAuth.
     package = 'TEST_FABLE_NATIVE' if fable else 'TEST_BASELINE' if baseline else 'TEST_NATIVE'
+    if decisions:
+        package = 'TEST_DECISIONS'
+        shutil.copyfile(Path(os.environ[package]) / 'router', ext / 'router')
     source = (Path(os.environ[package]) / 'index.ts').read_text()
     lookup = source.split("execFileSync('")[1].split("'")[0]
     code = Path(lookup).read_text()
@@ -81,7 +86,8 @@ class Native(unittest.TestCase):
         self.addCleanup(self.s.shutdown)
         self.agent = stage(self.home, self.s.server_port, approved=True,
                            baseline=self._testMethodName == 'test_context_baseline',
-                           fable=self._testMethodName == 'test_native_fable')
+                           fable=self._testMethodName == 'test_native_fable',
+                           decisions=self._testMethodName.startswith('test_decisions'))
 
     def pi(self, *args, prompt='review the parser', deny=False):
         before = len(self.s.requests)
@@ -92,12 +98,130 @@ class Native(unittest.TestCase):
         self.assertEqual(len(self.s.requests) == before, deny, (proc.stderr[:900], proc.stdout[-450:]))
         if deny:
             self.assertIn(b'blocked', proc.stderr.lower())
+            self.assertNotIn(b'fixture-gemini', proc.stdout + proc.stderr)
             return
         return self.s.requests[before]
 
     def session(self):
         [path] = [p for p in (self.agent / 'sessions').rglob('*.jsonl') if 'pi-harness:role/v1' in p.read_text()]
         return str(path)
+
+    def router(self):
+        ext = self.agent / 'extensions/pi-harness'
+        self.engine = ext / 'router'
+        self.assertEqual(self.engine.read_text().strip(), 'gemini')
+        self.calls = []
+        self.choices = []
+        self.s.decision = self.decision
+        keys = self.home / '.config/pi-harness'
+        keys.mkdir(parents=True)
+        for engine in ['gemini', 'openai']:
+            key = keys / (engine + '.key')
+            key.write_text('fixture-' + engine + '\n')
+            key.chmod(0o600)
+        # Keep the real registry, transports and URL construction. Intercept
+        # only the final fetch in the disposable copy; no live fallback.
+        index = ext / 'index.ts'
+        transport = f'''
+const originalFetch = globalThis.fetch;
+globalThis.fetch = (url, init) => {{
+  const u = new URL(String(url));
+  if (u.hostname === '127.0.0.1') return originalFetch(url, init);
+  if (init?.redirect !== 'error') throw Error('Unexpected external fetch');
+  return originalFetch('http://127.0.0.1:{self.s.server_port}/' + u.hostname + u.pathname, init);
+}};
+'''
+        index.write_text(transport + index.read_text())
+        return keys / 'gemini.key'
+
+    def decision(self, handler, req):
+        import time
+        google = self.engine.read_text().strip() == 'gemini'
+        self.calls.append((handler.path, handler.headers.get('x-goog-api-key'),
+                           handler.headers.get('authorization'), req))
+        choice = self.choices.pop(0)
+        if isinstance(choice, int):
+            handler.send_error(choice, 'fixture-gemini')
+            return
+        if choice == 'timeout':
+            time.sleep(6)
+            return
+        low = choice == 'uncertain'
+        if low:
+            choice = 'engineer'
+        confidence = 0.51 if low else 0.98
+        labels = req['questions']['role']['criteria'] if google else [
+            c['value'] for c in req['questions'][0]['choices']]
+        probs = {name: float(choice == name) for name in labels}
+        if choice == 'malformed':
+            choice = 'engineer'
+            probs['engineer'] = 1.5
+        answer = dict(type='choice', confidence=confidence, choice=choice)
+        if google:
+            result = dict(answers={'role': dict(answer, probabilities=probs)}, usage={'total_input_tokens': 317})
+        else:
+            answers = [dict(answer, name='role', probabilities=[dict(value=k, probability=v) for k, v in probs.items()])]
+            result = dict(answers=answers, usage={'input_tokens': 317, 'output_tokens': 0})
+        handler.send_response(200)
+        handler.send_header('Content-Type', 'application/json')
+        handler.end_headers()
+        handler.wfile.write(json.dumps(result).encode())
+
+    def test_decisions_adapters_and_resume(self):
+        from profiles import PROFILES
+        self.router()
+        self.choices = ['engineer', 'engineer', 'frontend']
+        prompt = "build the dashboard's apis"
+        first = self.pi('--model', 'astra', '--thinking', 'medium', prompt=prompt)
+        self.assertEqual(first['model'], 'gpt-6.3-astra')
+        self.assertIn(resolve('engineer')['prompt'], str(first))
+        self.assertIn(prompt, str(first))
+        path = self.session()
+        self.engine.write_text('openai')  # no policy or credential migration on provider switch
+        self.assertIn(resolve('engineer')['prompt'], str(self.pi('--session', path)))
+        self.assertIn(resolve('reviewer')['prompt'], str(self.pi('--role', 'review')))
+        second = "build the dashboard's APIs, backend only"
+        self.assertIn(resolve('engineer')['prompt'], str(self.pi(prompt=second)))
+        self.assertIn(resolve('frontend')['prompt'], str(self.pi(prompt='build a dashboard')))
+        self.assertEqual(len(self.calls), 3)
+        for i, (url, key, auth, req) in enumerate(self.calls):
+            self.assertEqual(set(req), {'model', 'input', 'questions'})
+            self.assertEqual(json.loads(req['input']), {'prompt': [prompt, second, 'build a dashboard'][i]})
+            if i == 0:
+                self.assertEqual((url, key, auth, req['model']), ('/generativelanguage.googleapis.com/v1beta/decisions',
+                                                                  'fixture-gemini', None, 'gemini-decision-2'))
+                labels = set(req['questions']['role']['criteria'])
+            else:
+                self.assertEqual((url, key, auth, req['model']), ('/api.openai.com/v1/decisions',
+                                                                  None, 'Bearer fixture-openai', 'gpt-6-luna'))
+                labels = {c['value'] for c in req['questions'][0]['choices']}
+            self.assertEqual(labels, set(PROFILES['project']) | {'clarify'})
+            self.assertNotIn('SHARED_CONTRACT', str(req))
+        history = ''.join(p.read_text() for p in (self.agent / 'sessions').rglob('*.jsonl'))
+        self.assertNotIn('fixture-gemini', history + str(self.s.requests))
+        self.assertNotIn('fixture-openai', history + str(self.s.requests))
+        receipts = [r for r in map(json.loads, history.splitlines()) if r.get('kind') == 'role']
+        self.assertEqual([r['usage']['input'] for r in receipts], [317] * 3)
+
+    def test_decisions_no_fallback(self):
+        key = self.router()
+        self.choices = ['user', 'uncertain', 'clarify', 'malformed', 401, 429, 'timeout']
+        for count in range(1, len(self.choices) + 1):
+            self.pi(deny=True)
+            self.assertEqual(len(self.calls), count)
+        self.pi(prompt='<file name="a.txt">private</file>', deny=True)
+        self.pi(prompt='a' * 8193, deny=True)
+        (self.work / '.pi').mkdir()
+        config = self.work / '.pi/settings.json'
+        config.write_text('{}')
+        self.pi(deny=True)
+        config.unlink()
+        key.chmod(0o644)
+        self.pi(deny=True)
+        key.unlink()
+        self.pi(deny=True)
+        self.pi('--role', 'scout')
+        self.assertEqual(len(self.calls), 7)
 
     def test_context_baseline(self):
         def last():

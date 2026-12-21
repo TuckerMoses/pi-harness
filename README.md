@@ -1,6 +1,6 @@
 # pi-harness
 
-Nix-managed roles and reproducible evaluations for Pi 1.10.0 on x86_64 Linux. **Use ordinary `pi` for interactive work.** The [Home Manager module](NATIVE.md) adds local routing, permission checks and optional supervised workers to Pi's usual home. Pi owns login, settings, session files and resume. There is no separate interactive launcher.
+Nix-managed roles and reproducible evaluations for Pi 1.10.0 on x86_64 Linux. **Use ordinary `pi` for interactive work.** The [Home Manager module](NATIVE.md) adds local or [opt-in Decisions routing](NATIVE.md#optional-decisions-routing), permission checks and optional supervised workers to Pi's usual home. Pi owns login, settings, session files and resume. There is no separate interactive launcher.
 
 ```sh
 # After the native setup, in a trusted working tree:

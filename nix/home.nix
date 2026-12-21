@@ -17,6 +17,7 @@ let
     // lib.optionalAttrs cfg.browser.enable { inherit preview; });
   native = import ./native.nix {
     inherit pkgs extensions panes capture recovery;
+    inherit (cfg.native) router;
     runtime = bench.nativeRuntime;
     bridge = if cfg.native.fable then runtime.bridge else null;
   };
@@ -40,6 +41,11 @@ in {
     native.fable = lib.mkEnableOption "explicit Fable selection in direct sessions (requires Claude Max/Ultra with extra usage disabled)";
     native.capture = lib.mkEnableOption "bounded previews and branch-local paging for oversized native results in direct shell roles";
     native.recovery = lib.mkEnableOption "branch-local reminders and recall after ordinary Pi compaction";
+    native.router = lib.mkOption {
+      type = lib.types.enum [ "local" "gemini" "openai" ];
+      default = "local";
+      description = "First-prompt routing: local rules or one external Decisions request with a separate private key.";
+    };
     native.backend = lib.mkOption {
       type = lib.types.enum [ "portable" "herdr" ];
       default = "portable";
@@ -69,8 +75,8 @@ in {
         notify < review && review < pause && pause < ceiling);
       message = "Pi usage thresholds require notify < review < pause < ceiling.";
     } {
-      assertion = !(capture || recovery || cfg.native.fable) || cfg.native.enable;
-      message = "Capture, recovery and Fable require native roles.";
+      assertion = !(capture || recovery || cfg.native.fable || cfg.native.router != "local") || cfg.native.enable;
+      message = "Capture, recovery, Fable and Decisions require native roles.";
     } {
       assertion = !panes || cfg.native.enable;
       message = "Herdr requires native roles.";

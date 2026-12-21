@@ -1,6 +1,6 @@
 # Ordinary Pi, managed roles
 
-Experimental, for trusted projects on Pi 1.10.0. Use the regular `pi` binary and the regular Pi home. No new launcher, routing model, login copy or second session index. The model reads project instructions and can edit real files. **Do not enable on an unreviewed Pi installation or an untrusted checkout.**
+Experimental, for trusted projects on Pi 1.10.0. Use the regular `pi` binary and the regular Pi home. No new launcher, login copy or second session index. External first-prompt classification is opt-in. The model reads project instructions and can edit real files. **Do not enable on an unreviewed Pi installation or an untrusted checkout.**
 
 ## Home Manager
 
@@ -12,6 +12,7 @@ programs.pi-harness = {
   # bench.enable = true;            # optional standalone pi-bench
   native.enable = true;
   native.backend = "portable";      # or "herdr" on a compatible machine
+  native.router = "local";          # or "gemini" / "openai"; see disclosure below
   # native.fable = true;          # optional, see subscription requirements below
   native.capture = true;            # optional; preview noisy native results
   native.recovery = true;           # optional; current-branch history after compaction
@@ -46,7 +47,17 @@ pi --role lead                  # coordinator with supervised delegation
 pi --session /path/to/file.jsonl
 ```
 
-`/role` displays the role. `/role scout` selects before the first prompt. For different work, start a **new session**. Roles are sticky by design: a follow-up cannot silently escalate a Reviewer to a writer. This also means a bad first classification requires a new session. The local lookup uses the existing registry, routing function and circuit breaker; it passes the first prompt to a short-lived local Python process over stdin, not to a separate model. A coordinator alone lazily loads the selected delegation backend. The role entry in the active branch binds workspace and generated policy revision. The main role checks Pi's provider type and catalog before selection. This is not a spending guarantee.
+`/role` displays the role. `/role scout` selects before the first prompt. For different work, start a **new session**. Roles are sticky by design: a follow-up cannot silently escalate a Reviewer to a writer. This also means a bad first classification requires a new session. The default local route sends the prompt to the heuristic in a short-lived Python process over stdin, not to a separate model. All routes use the same local role registry, permissions and circuit breaker. A coordinator alone lazily loads the selected delegation backend. The role entry in the active branch binds workspace and generated policy revision. The main role checks Pi's provider type and catalog before selection. This is not a spending guarantee.
+
+### Optional Decisions routing
+
+Set `programs.pi-harness.native.router` to `"gemini"` ([Gemini Decision 2](https://ai.google.dev/gemini-api/docs/decisions)) or `"openai"` ([GPT-6 Luna Decisions](https://developers.openai.com/api/docs/guides/decisions)). Use the corresponding **one-line** `~/.config/pi-harness/gemini.key` or `~/.config/pi-harness/openai.key`, owned by you, mode `0600`, in a private directory. No symlinks or hard links. Never put a key in Nix, a prompt, CLI arguments, or a repository. Don't export a general provider key. Both use Pi's native classifier registry, not `/model`; Pi 1.10.0 has an OpenAI transport but needs a small direct Google adapter. This does not configure Gemini chat, replace ChatGPT OAuth or use subscription login for Decisions. The key is read at request time and not exported to child processes. Same-user code can still access the file.
+
+**Enabling this sends your entire first text prompt to the selected API for each new automatic session.** The API account may be billed. Check usage limits and data terms first; Google lists free-tier input as used for product improvement and paid-tier input as excluded. Use `--role` or `/role ROLE` before sensitive prompts. These, selected sessions, resumed roles and delegated workers bypass classification. No workspace instructions, history or tools go to the classifier. Text pasted or piped into a prompt is part of it. Images, Pi CLI `<file>` attachments, injected extension input and prompts over 8 KiB require manual selection instead.
+
+One request, five-second timeout, no retries, alternate providers or keyword fallback. The working model receives the original prompt. Reported classifier usage is recorded separately (`kind: role`); missing receipts do not imply zero cost. Only a known role with a valid distribution, confidence ≥0.8 and winning probability ≥0.6 can be selected automatically. These are provisional thresholds, not validated accuracy. On ambiguity or API failure the TUI offers a role picker; if cancelled, select `/role ROLE` and resend. In headless use, restart with `--role` if blocked. The classifier selects work, not approval; some roles can write files without a prompt. Specify a read-only role when that matters.
+
+Upgrading from the pre-router extension changes the policy fingerprint; start new sessions. Subsequently switching **only** between Gemini and OpenAI leaves established roles valid. `tests/test_native.py` uses loopback responses to verify both wire formats, not live classification quality.
 
 ### Session-only models and effort
 

@@ -1,4 +1,4 @@
-{ pkgs, extensions, runtime, panes ? false, recovery ? false, capture ? false, bridge ? null }:
+{ pkgs, extensions, runtime, panes ? false, recovery ? false, capture ? false, bridge ? null, router ? "local" }:
 let
   # Only ship the policy library, not the benchmark runner or task fixtures.
   src = pkgs.lib.fileset.toSource {
@@ -32,7 +32,9 @@ let
   '';
 in pkgs.runCommand "pi-native-roles" {} ''
   mkdir "$out"
+  ${pkgs.lib.optionalString (router != "local") "echo ${pkgs.lib.escapeShellArg router} > $out/router"}
   substitute ${../extensions/native.ts} "$out/index.ts" \
+    --replace-fail '@decisions@' '${if router == "local" then "" else "${../extensions/decisions.ts}"}' \
     --replace-fail '@context@' '${builtins.toJSON context}' \
     --replace-fail '@fable@' '${if bridge == null then "" else "${fable}/src/index.ts"}' \
     --replace-fail '@lookup@' '${lookup}' \

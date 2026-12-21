@@ -12,6 +12,7 @@ const context: {capture?: string; recovery?: string} = JSON.parse('@context@');
 const tag = 'pi-harness:role/v1';
 const choiceTag = 'pi-harness:selection/v1';
 const bridge = '@fable@';
+const decisions = '@decisions@';
 type Selection = { model: string; effort: ReturnType<ExtensionAPI['getThinkingLevel']> };
 type Role = Selection & { role: string; models: string[]; reserve: number; prompt: string; tools: string[]; children: string[] };
 const ref = (m: ExtensionContext['model']) => `${m?.provider}/${m?.id}`;
@@ -40,6 +41,10 @@ export default async function native(pi: ExtensionAPI) {
   let loaded = false;
   let startup: any;
   let applying = false;
+  let engine = 'unavailable';
+  let classify: ReturnType<typeof import('./decisions.ts').default> | undefined;
+  let routing: AbortController | undefined;
+  let attempted = false;
   let pending: Partial<Selection> = {};
   let currentModel = ''; // Also distinguish automatic thinking changes before first-prompt routing.
   pi.registerFlag('role', { type: 'string', description: 'Select a managed role before the first prompt' });
@@ -145,7 +150,14 @@ export default async function native(pi: ExtensionAPI) {
     finally { applying = false; }
   }
 
+  function cancelRouting() {
+    routing?.abort();
+    routing = undefined;
+  }
+  pi.on('session_shutdown', cancelRouting);
   async function restore(ctx: ExtensionContext, launch = false) {
+    cancelRouting();
+    attempted = false;
     active = undefined;
     blocked = '';
     pi.setActiveTools([]);
@@ -167,7 +179,7 @@ export default async function native(pi: ExtensionAPI) {
       stop(ctx, 'No managed role in this history. Start a new session.');
     } else if (child) await choose(ctx, process.env.PI_SUBAGENT_AGENT || '');
     else if (requested) await choose(ctx, String(requested));
-    else ctx.ui.setStatus(tag, 'Role: auto');
+    else ctx.ui.setStatus(tag, decisions ? `Role: auto (${engine})` : 'Role: auto');
   }
 
   pi.on('session_start', async (event, ctx) => { startup = event; await restore(ctx, event.reason === 'startup'); });
@@ -215,13 +227,38 @@ export default async function native(pi: ExtensionAPI) {
   pi.registerCommand('role', {
     description: 'Show the current role or choose one before the first prompt',
     async handler(args, ctx) {
-      if (blocked || active || !args.trim()) return ctx.ui.notify(blocked || active?.role || 'auto', 'info');
+      if (blocked || active || !args.trim())
+        return ctx.ui.notify(blocked || active?.role || (attempted && !routing ? 'Choose /role ROLE' : 'auto'), 'info');
+      cancelRouting();
       await choose(ctx, args.trim());
     },
   });
   pi.on('input', async (event, ctx) => {
-    if (applying) return {action: 'handled'};
-    if (!active && !blocked) await choose(ctx, '', event.text);
+    if (applying || routing) return {action: 'handled'};
+    if (!active && !blocked && decisions) {
+      const controller = new AbortController();
+      routing = controller;
+      let role: string | undefined;
+      try {
+        if (!attempted && classify && !child) {
+          attempted = true;
+          lookup(ctx, 'general', '', pending); // Reject unsafe settings before any disclosure.
+          const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
+          role = await classify(ctx, event, signal);
+          if (signal.aborted) return {action: 'handled'};
+        }
+      } catch { /* No provider diagnostics in a session. */ }
+      finally { if (routing === controller) routing = undefined; }
+      if (controller.signal.aborted || active || blocked) return {action: 'handled'};
+      if (!role) {
+        const message = 'Auto role blocked. Use /role ROLE and resend, or restart with --role ROLE.';
+        ctx.ui.setStatus(tag, 'Role: choose manually');
+        ctx.ui.notify(message, 'warning');
+        if (!ctx.hasUI) console.error(message);
+        return {action: 'handled'};
+      }
+      await choose(ctx, role);
+    } else if (!active && !blocked) await choose(ctx, '', event.text);
     if (!active) return {action: 'handled'};
     if (ref(ctx.model) !== active.model || pi.getThinkingLevel() !== active.effort) {
       stop(ctx, 'Unconfirmed model or effort change. Resume the session.');
@@ -245,6 +282,13 @@ export default async function native(pi: ExtensionAPI) {
   });
   permissions(pi);
   if (!child) {
+    if (decisions) {
+      try {
+        // Provider choice only affects fresh sessions, not the saved role policy.
+        engine = readFileSync(new URL('./router', import.meta.url), 'utf8').trim();
+        classify = (await import(decisions)).default(pi, engine);
+      } catch { engine = 'unavailable'; } // Explicit roles still work.
+    }
     if (bridge) (await import(bridge)).default(pi);
     if (context.recovery) (await import(context.recovery)).default(pi);
     if (context.capture) (await import(context.capture)).default(pi);
