@@ -152,7 +152,10 @@ globalThis.fetch = (url, init) => {{
         confidence = 0.51 if low else 0.98
         labels = req['questions']['role']['criteria'] if google else [
             c['value'] for c in req['questions'][0]['choices']]
-        probs = {name: float(choice == name) for name in labels}
+        probs = {name: 0.0 for name in labels}
+        if choice in probs:
+            probs[choice] = confidence
+            probs['scout' if choice == 'clarify' else 'clarify'] = 1 - confidence
         if choice == 'malformed':
             choice = 'engineer'
             probs['engineer'] = 1.5
@@ -202,6 +205,11 @@ globalThis.fetch = (url, init) => {{
         self.assertNotIn('fixture-openai', history + str(self.s.requests))
         receipts = [r for r in map(json.loads, history.splitlines()) if r.get('kind') == 'role']
         self.assertEqual([r['usage']['input'] for r in receipts], [317] * 3)
+        self.assertEqual({r['note'].split(':')[0] for r in receipts}, {'gemini', 'openai'})
+        for receipt in receipts:
+            self.assertRegex(receipt['note'], r'^(gemini|openai): (engineer|frontend) 98\.0% confidence, '
+                                              r'next clarify 2\.0%, \d+ ms$')
+            self.assertNotIn(receipt['note'], str(self.s.requests))
 
     def test_decisions_no_fallback(self):
         key = self.router()

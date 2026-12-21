@@ -1,5 +1,19 @@
 # Evaluation log and protocol
 
+## 2026-12-21: first-prompt routing
+
+**RUN** 30 sequential [Gemini Decision 2](https://ai.google.dev/gemini-api/docs/decisions) requests through Pi 1.10.0’s in-memory model registry and the harness’s direct Google adapter. One text-only choice among nine roles plus `clarify`, no tool calls, chat inference or retries. Labels fixed before requests. Each row counts an appropriate clarification as correct. The first six cases were repeated with the revised question, not independent observations. The other 18 ran only with the revision. This tests classification, not the work a selected agent performs.
+
+| Question and sample | Correct | Unnecessary pickers | Wrong automatic roles | Input tokens | Median API ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original (`d087027`), six diagnostic cases | 4/6 | 2 | 0 | 1,802 | 215 |
+| Revised, development (same six plus eight) | 14/14 | 0 | 0 | 5,082 | 200 |
+| Revised, ten held back until after cutoff selection | 10/10 | 0 | 0 | 3,662 | 206 |
+
+The original question confused missing implementation requirements with missing routing information. A brief frontend intent scored 56.4% Frontend versus 36.0% Clarify. A dashboard request ranked Clarify first (46.9% versus 35.3% Frontend), so relaxing the cutoff alone could not fix both. The revision asks which specialist should take the next turn, allowing that specialist to clarify requirements. Both routed to Frontend (96.7% and 94.9%); two dashboard **API** requests stayed Engineer. Three intentionally vague requests across development and holdout still required a picker.
+
+Kept the existing 0.80 confidence threshold and 0.60 probability floor. Gemini’s choice confidence equals the winning probability. On the revised development set, cutoffs from 0.60 through 0.85 tested identically; 0.90 caused one extra picker, 0.95 four. No evidence to relax the cutoff or claim it is optimal. The lowest revised winning probability was 88.0%; ambiguous boundaries and robustness to malicious inputs remain untested. All 30 returned HTTP 200. Total 10,546 reported input tokens, zero output, about **$0.00105** at $0.10/M input (estimate, not an invoice). Median 208 ms, nearest-rank p95 275 ms, excluding Pi startup and local policy checks. Replaying all 30 distributions offline verified the diagnostic changes did not alter outcomes. No live OpenAI comparison. Small, hand-labeled, single-language calibration; the held-back set is not external validation.
+
 ## 2026-12-20: calibration, not a ranking
 
 **RUN** Four actual `openai/gpt-6.2-sol` medium one-shot trials via Pi OAuth, two paired tasks with the same input and verifier within each pair. No other inferencing agent was involved in grading. The intervention is the 5.4.0 Ponytail **skill text**, not its extension hooks.

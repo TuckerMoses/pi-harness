@@ -225,10 +225,14 @@ export default async function native(pi: ExtensionAPI) {
     } finally { applying = false; }
   });
   pi.registerCommand('role', {
-    description: 'Show the current role or choose one before the first prompt',
+    description: 'Show the current role and routing scores or choose a role before the first prompt',
     async handler(args, ctx) {
-      if (blocked || active || !args.trim())
-        return ctx.ui.notify(blocked || active?.role || (attempted && !routing ? 'Choose /role ROLE' : 'auto'), 'info');
+      if (blocked || active || !args.trim()) {
+        const status = blocked || active?.role || (attempted && !routing ? 'Choose /role ROLE' : 'auto');
+        const receipt = ctx.sessionManager.getBranch().findLast(e => e.type === 'usage' && e.kind === 'role');
+        const note = receipt?.type === 'usage' && receipt.note;
+        return ctx.ui.notify(note ? `${status} · classifier: ${note}` : status, 'info');
+      }
       cancelRouting();
       await choose(ctx, args.trim());
     },
