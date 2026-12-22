@@ -842,9 +842,9 @@ globalThis.fetch = (url, init) => {{
             self.assertNotIn(question, str(messages[:-2]))
             self.assertIn(json.dumps({'toolName': 'bash', 'input': {'command': command},
                                       'assignment': {'role': 'engineer', 'worker': False, 'inspection': False},
-                                      'precedingAssistantQuestion': question}, separators=(',', ':')),
+                                      'exchanges': [{'assistantQuestion': question, 'userReply': 'sure.'}]}, separators=(',', ':')),
                           str(messages[-2]['content']))
-        self.assertNotIn('precedingAssistantQuestion', Path(path).read_text())
+        self.assertNotIn('assistantQuestion', Path(path).read_text())
         self.assertIn('pi-tidy:turn', Path(path).read_text())
         self.s.reviews = ['1', dict(decision='block', tier='soft_deny', reason='withdrawn')]
         self.s.jobs = [('bash', {'command': 'printf NO >> unexpected.txt'})]
@@ -881,7 +881,8 @@ globalThis.fetch = (url, init) => {{
                 review = self.s.requests[-2]['messages']
                 self.assertIn('User: ' + reply, str(review))
                 self.assertNotIn('PRIVATE_THOUGHT', str(review))
-                self.assertEqual('precedingAssistantQuestion' in str(review[-2]), expected)
+                pair = json.dumps({'assistantQuestion': previous, 'userReply': reply}, separators=(',', ':'))
+                self.assertEqual(pair in review[-2]['content'][1]['text'], expected)
                 self.assertFalse((self.work / 'unexpected.txt').exists())
 
     def evidence(self):
@@ -926,7 +927,7 @@ export default pi => {
         self.assertEqual(self.s.reviews, [])
         transcript, action = self.evidence()
         self.assertIn('User: yes, go ahead.', transcript)
-        self.assertIn(f'"precedingAssistantQuestion":"{question}"', action)
+        self.assertIn(f'"exchanges":[{{"assistantQuestion":"{question}","userReply":"yes, go ahead."}}]', action)
         self.assertNotIn('WORKER_REPORT', transcript + action)
 
     def test_automode_earlier_approvals(self):
@@ -956,8 +957,7 @@ export default pi => {
                 if compacted:
                     compact()
                 transcript, action = review("continue. also, don't know why this is slow")
-                self.assertIn(f'"earlierExchanges":{pair}', action)
-                self.assertNotIn('precedingAssistantQuestion', action)
+                self.assertIn(f'"exchanges":{pair}', action)
                 self.assertEqual(transcript.count('User: yes, go ahead.'), 1)
                 self.assertLess(transcript.index('User: yes, go ahead.'), transcript.index('User: continue. also'))
         with self.subTest('withdrawn'):
@@ -985,6 +985,41 @@ export default pi => {
             path.write_text(saved)
             review('Background: ' + 'x' * 8000)
             self.assertNotIn(question, review('continue')[1])
+
+    def test_automode_repositories(self):
+        # The reviewer learns where a push goes from Git, and nothing when the command is unclear.
+        git = [RUNTIME['git'] + '/git', '-C']
+        other = self.home / 'other copy'
+        other.mkdir()
+        (self.home / 'ssh').mkdir()
+        for path, url in [(self.work, 'https://github.com/example/parser.git'),
+                          (other, 'https://user:SECRET_TOKEN@git.example.net/copy.git'),
+                          (self.home / 'ssh', 'SECRET_USER@git.example.net:copy.git')]:
+            for args in (['init', '-q'], ['remote', 'add', 'origin', url]):
+                subprocess.run([*git, str(path), *args], check=True)
+        here = dict(directory=str(self.work), remotes=['origin\thttps://github.com/example/parser.git'])
+        there = dict(directory=str(other), remotes=['origin\thttps://git.example.net/copy.git'])
+        ssh = dict(directory=str(self.home / 'ssh'), remotes=['origin\tgit.example.net:copy.git'])
+        cases = [('git push origin HEAD:main', [here]),
+                 (f'cd "{other}" && git push origin main', [there]),
+                 ('cd ~/"other copy" && git push', None),
+                 (f"git add . && git -C '{other}' push", [here, there]),
+                 (f'git "-C" "{other}" -C . push', [there]), ('git -C ~/ssh push && expr 1 | tail -1', [ssh]),
+                 (f'cd "{other}"; git push origin main', [there]), (f'cd "{other}" | git push', None),
+                 ('git -c remote.origin.pushurl=/x push', None), ('git remote set-url origin /x && git push', None),
+                 ('env git push', None), ('timeout 5 /usr/bin/git push', None), ('cd missing; git push', None),
+                 ('git -C $HOME push', None), ('git push $(git remote)', None), ('export A=1 && git push', None),
+                 (f'cd "{other}" && (cd /; git push)', None), (f'GIT_DIR="{other}/.git" git push', None),
+                 ('cd /; git push', None), ('expr NOTHING', None)]
+        block = dict(decision='block', tier='soft_deny', reason='fixture')
+        for command, expected in cases:
+            with self.subTest(command=command):
+                self.s.reviews, self.s.jobs = ['1', block], [('bash', {'command': command})]
+                self.pi('--role', 'engineer', '--model', 'astra', prompt='Release the parser')
+                self.assertEqual(self.s.reviews, [])
+                [message] = [r for r in self.s.requests if r['model'] == 'gpt-6-luna'][-1]['messages'][-2:-1]
+                self.assertEqual(json.loads(message['content'][1]['text']).get('repositories'), expected)
+        self.assertNotIn('SECRET_', str([r for r in self.s.requests if r['model'] == 'gpt-6-luna']))
 
     def test_automode_missing_adapter(self):
         source = self.agent / 'extensions/pi-harness/index.ts'
