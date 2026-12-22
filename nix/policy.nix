@@ -13,7 +13,8 @@ let
     let
       role = profiles.roles.${name};
       writer = builtins.elem "implement" role.capabilities;
-      tools = profiles.capabilities.inspect ++ lib.optionals writer [ "edit" "write" ] ++ lib.optional workerShell "bash";
+      tools = profiles.capabilities.inspect ++ lib.optionals writer [ "edit" "write" ]
+        ++ lib.optionals workerShell ([ "bash" ] ++ lib.optional capture "output_page");
       guidance = builtins.elem "guidance" profiles.project.${name};
     in pkgs.writeText "${name}.md" ''
       ---

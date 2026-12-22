@@ -416,6 +416,73 @@ globalThis.fetch = (url, init) => {{
         review = self.pi('--role', 'review')
         self.assertEqual({t['function']['name'] for t in review['tools']}, {'read', 'grep', 'find', 'ls', 'recall'})
 
+    def test_capture_worker(self):
+        from unittest.mock import patch
+        f = Native('test_context_baseline')
+        self.addCleanup(f.doCleanups)
+        with patch.dict(os.environ, TEST_BASELINE=os.environ['TEST_WORKER'],
+                        TEST_BASELINE_PROJECT=os.environ['TEST_WORKER_PROJECT']):
+            f.setUp()
+        # Skip the shell review. The rest, including output_page, is the generated policy.
+        config = f.agent / 'extensions/pi-permission-system/config.json'
+        data = json.loads(config.read_text())
+        data['permission']['bash'] = 'allow'
+        config.write_text(json.dumps(data))
+        (f.work / 'big').write_text('ordinary line\n' * 9000 + 'MIDDLE729\n' + 'ordinary line\n' * 9000)
+
+        # Simulated: no Herdr pane. The environment and command line stand in for the launcher,
+        # but the allowlist comes from its own function and the generated agent file.
+        package = os.environ['TEST_HERDR_AGENTS']
+        declared = (f.agent / 'agents/engineer.md').read_text().split('\ntools: ')[1].split('\n')[0]
+
+        def allowlist(tools):
+            source = package + '/node_modules/@nubl/maestro/dist/maestro/adapters/pi/launch-command.js'
+            return subprocess.check_output([os.environ['TEST_NODE'], '--input-type=module', '-e',
+                f'import {{buildSubagentToolAllowlist as list}} from "{source}";'
+                'process.stdout.write(list(process.argv[1]))', tools], text=True, timeout=20)
+
+        def worker(name, allow, *jobs):
+            path = f.home / (name + '.jsonl')
+            f.s.jobs, start = list(jobs), len(f.s.requests)
+            proc = subprocess.run(
+                [RUNTIME['pi'], '--mode', 'json', '--session', str(path),
+                 '-e', package + '/maestro/adapters/pi/child/subagent-done.ts', '--model', 'openai/gpt-6.3-astra',
+                 '--thinking', 'medium', '--tools', allow, '--', 'Check the parser'], cwd=f.work, capture_output=True,
+                timeout=40, stdin=subprocess.DEVNULL, env=dict(HOME=str(f.home), TMPDIR=str(f.home),
+                    PATH=os.environ['PATH'], PI_OFFLINE='1', PI_HERDR_AGENTS_SESSION=str(path),
+                    PI_SUBAGENT_AGENT='engineer'))
+            requests = f.s.requests[start:]
+            self.assertEqual(len(requests), len(jobs) + 1, (proc.stderr[-900:], proc.stdout[-450:]))
+            tools = {t['function']['name'] for t in requests[-1]['tools']}
+            return tools, str(requests[-1]['messages'][-1])
+
+        others = {'read', 'ls', 'grep', 'find', 'edit', 'write', 'bash', 'caller_ping', 'subagent_done'}
+        big = ('bash', {'command': 'cat big; exit 7'})
+        allow = allowlist(declared)
+        tools, result = worker('first', allow, big)
+        self.assertEqual(tools, others | {'output_page'})
+        self.assertIn('exit 7;', result)
+        self.assertNotIn('MIDDLE729', result)
+        handle = result.split('output_page id=')[1][:16]
+        page = ('output_page', {'id': handle, 'terms': ['middle']})
+        self.assertIn('MIDDLE729', worker('first', allow, page)[1])
+        # Above the preview threshold, but an explicit range.
+        ranged = worker('first', allow, ('read', {'path': 'big', 'offset': 8000, 'limit': 2000}))[1]
+        self.assertGreater(len(ranged), 20000)
+        self.assertIn('MIDDLE729', ranged)
+        self.assertNotIn('output_page id=', ranged)
+        other = worker('second', allow, page)[1]
+        self.assertIn('Output unavailable', other)
+        self.assertNotIn('MIDDLE729', other)
+
+        # A worker started before the change has no output_page in its allowlist. It keeps working.
+        before = allowlist(', '.join(t for t in declared.split(', ') if t != 'output_page'))
+        for _ in range(2):
+            tools, result = worker('earlier', before, big)
+            self.assertEqual(tools, others)
+            self.assertIn('Command exited with code 7', result)
+            self.assertNotIn('output_page id=', result)
+
     def test_tasks_survive_resume(self):
         from unittest.mock import patch
         fixture = Native('test_context_baseline')

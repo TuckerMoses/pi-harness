@@ -71,7 +71,7 @@ in {
       description = "Base role defaults. The mixed Claude preset includes /role benchmark and requires Herdr.";
     };
     native.reviewClaude = lib.mkEnableOption "send Claude actions, instructions and selected history to OpenAI Luna for approval review";
-    native.capture = lib.mkEnableOption "bounded previews and branch-local paging for oversized native results in direct shell roles";
+    native.capture = lib.mkEnableOption "bounded previews and branch-local paging for oversized native results in direct shell roles and Herdr shell workers";
     native.recovery = lib.mkEnableOption "branch-local reminders and recall after ordinary Pi compaction";
     native.todo = lib.mkEnableOption "a visible task list that survives compaction and reload";
     native.autoMode = lib.mkEnableOption "pi-automode review of shell and delegation asks via OpenAI subscription Luna";
