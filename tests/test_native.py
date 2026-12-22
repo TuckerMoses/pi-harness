@@ -1031,10 +1031,13 @@ export default pi => {
         (self.work / 'fixture').write_text('b\na\nFILE_OK\n')
         routine = ['ls -la && cat fixture | sort | uniq -c', 'git -C . log --oneline 2>&1 | head -3; echo READ_OK',
                    'timeout 5 grep -n FILE fixture 2>/dev/null', "sed -n '1,3p' fixture; rg -n FILE fixture",
-                   'python3 -m unittest --help', f'head -c 9 {RUNTIME["pi"]}']
+                   'python3 -m unittest --help', f'head -c 9 {RUNTIME["pi"]}',
+                   'cargo fmt --all -- --check', 'cargo fmt --check', 'cargo clippy --all', 'ruff check . --no-fix']
         reviewed = ['git -C . commit -m "a status b"', 'find . -name fixture -delete', 'cat fixture > copy',
                     'p=fixture; cat $p', 'sort -o copy fixture', 'grep -r FILE ~', 'sudo ls', 'ls $(touch copy)',
-                    'rg --pre ./copy FILE', 'for f in fixture; do rm fixture; done', 'ls; rm fixture']
+                    'rg --pre ./copy FILE', 'for f in fixture; do rm fixture; done', 'ls; rm fixture',
+                    'cargo fmt', 'cargo fmt --all -- --checked', 'cargo clippy --fix', 'ruff check --fix .',
+                    'ruff check . "--unsafe-fixes"', 'ruff check --add-noqa .', 'ruff format .']
         block = dict(decision='block', tier='soft_deny', reason='fixture')
         self.s.reviews = ['1', block] * len(reviewed)
         self.s.jobs = [('bash', {'command': c}) for c in routine + reviewed]

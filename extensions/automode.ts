@@ -45,12 +45,13 @@ const routine = new RegExp('^(?:' + [
     raw`(?!.*\s["'\\]*(?:--(?:ou|op|ext|textconv)|-O))`,
   raw`nix(?:\s+--offline)?\s+(?:build|eval|log|path-info|flake\s+(?:check|show|metadata))` +
     raw`(?!.*\s--(?:profile|store|builders|option|post-build|commit-lock|recreate-lock|update-input|write-to))`,
-  raw`cargo(?:\s+\+\S+)?\s+(?:build|check|test|clippy|nextest\s+run|bench|doc|tree|metadata|fmt)`,
+  raw`cargo(?:\s+\+\S+)?\s+(?:build|check|test|clippy|nextest\s+run|bench|doc|tree|metadata|fmt(?=\s.*--check(?:\s|$)))` +
+    raw`(?!.*\s["'\\]*--(?:fix|allow-dirty|allow-staged))`,
   raw`(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|lint|typecheck|check)`,
   raw`go\s+(?:build|test|vet|list)(?!.*exec)`,
   raw`make(?=(?:\s+-j\s*\d*)?(?:\s+(?:all|build|test|check|lint))+\s*$)`,
   raw`pytest|python3?\s+(?:-[BEIsu]+\s+)*-m\s+(?:pytest|unittest|py_compile)|pyright|mypy|shellcheck`,
-  raw`ruff\s+(?:check|format\s+--(?:check|diff))|tsc\s+--noEmit|node\s+--(?:check|test)|bash\s+-n`,
+  raw`ruff\s+(?:check(?!.*\s["'\\]*--(?:fix|unsafe-fixes|add-noqa|output-file|config))|format\s+--(?:check|diff))|tsc\s+--noEmit|node\s+--(?:check|test)|bash\s+-n`,
 ].join('|') + raw`)(?=\s|$)`, 's');
 // The path rules cannot see through expansions, assignments or globs, and a role
 // without the write tool must not gain it through a redirect.
