@@ -63,7 +63,7 @@
         export TEST_CONTEXT=${extensions.context}/pi/index.js
         export TEST_BILLION=${extensions.billion}/dist/agent/billion-context.js
         export TEST_FOLD=${./extensions/fold-reads.ts} TEST_RENDER=${extensions.pi-better-render} TEST_TIDY=${extensions.pi-tidy}
-        ${pkgs.python3.withPackages (p: [ p.pyte ])}/bin/python3 -B -m unittest discover -s ${./tests} -v
+        ${pkgs.python3.withPackages (p: [ p.pyte ])}/bin/python3 -B ${./tests}/run.py
         touch "$out"
       '';
         intercom = pkgs.runCommand "pi-intercom-routing-check" {} ''
