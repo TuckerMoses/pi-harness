@@ -41,7 +41,8 @@ let
   auto = pkgs.runCommand "pi-auto-review.ts" {} ''
     substitute ${../extensions/automode.ts} "$out" \
       --replace-fail '@service@' '${extensions.permissions}/src/service.ts' \
-      --replace-fail '@automode@' '${extensions.automode}/extensions/auto-mode.ts'
+      --replace-fail '@git@' '${pkgs.gitMinimal}/bin/git' \
+      --replace-fail '@automode@' '${extensions.automode}/extensions'
   '';
   # What each role may do, not its prompt or model.
   grants = builtins.hashString "sha256" (builtins.toJSON {
