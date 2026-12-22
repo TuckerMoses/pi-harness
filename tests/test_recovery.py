@@ -188,8 +188,24 @@ class Recovery(unittest.TestCase):
 
     def test_changed_permissions(self):
         path = self.saved()
+        rows = path.read_text()
         self.f.restrict()
-        self.recover(path, blocked=True)
+        # A worker's record keeps the rules it was started with, and so does another folder's.
+        for old, new in [('"child":false', '"child":true'), (f'"cwd":"{self.f.work}"', '"cwd":"/other"')]:
+            self.assertIn(old, rows)
+            other = self.f.home / 'other.jsonl'
+            other.write_text(rows.replace(old, new))
+            self.assertFalse(self.run_pi('--session', str(other))[0])
+            self.assertEqual(other.read_text(), rows.replace(old, new))
+        # The owner's session continues in its role under the current rules, and says so once.
+        kept = valid(path)
+        [request], error = self.run_pi('--session', str(path))
+        self.assertIn('continues as reviewer under the current rules', error)
+        self.assertIn(FIRST, str(request['messages']))
+        self.assertEqual(request['model'], 'gpt-6.2-sol')
+        self.assertEqual(valid(path)[:len(kept)], kept)
+        [request], error = self.run_pi('--session', str(path))
+        self.assertNotIn('Permission rules changed', error)
 
     def test_unusable_saved_model(self):
         path = self.saved()
@@ -205,9 +221,29 @@ class Recovery(unittest.TestCase):
             with self.subTest(data=data):
                 save(data)
                 self.assertEqual(self.recover(copy, blocked=True)['model'], 'gpt-6.2-sol')
-        # Permissions changed as well: the command carries both.
-        save({'model': 'openai/gpt-0-gone', 'effort': 'high'})
+        # Permissions changed as well: still one command, and no silent change of model.
         self.f.restrict()
+        save({'model': 'openai/gpt-0-gone', 'effort': 'high'})
+        before = copy.read_text()
+        for args in ([], ['--thinking', 'high'], ['--model', 'openai/gpt-0-gone']):
+            with self.subTest(args=args):
+                requests, error = self.run_pi('--session', str(copy), *args)
+                self.assertFalse(requests)
+                self.assertIn('openai/gpt-0-gone', error)
+                self.assertNotIn('/role recover', error)
+                self.assertEqual(copy.read_text(), before)  # Nothing accepted or switched yet.
+        self.assertEqual(self.recover(copy, blocked=True)['model'], 'gpt-6.2-sol')
+        # A usable model on the command line is all it needs.
+        save({'model': 'openai/gpt-0-gone', 'effort': 'high'})
+        [request], error = self.run_pi('--session', str(copy), '--model', 'openai/gpt-6.3-astra')
+        self.assertEqual(request['model'], 'gpt-6.3-astra')
+        self.assertIn('continues as reviewer', error)
+        # A mistyped flag does not blame a saved model that works.
+        requests, error = self.run_pi('--session', str(copy), '--model', 'openai/gpt-0-gone')
+        self.assertFalse(requests)
+        self.assertNotIn('Saved model', error)
+        # The documented form without a model still leads to the same command.
+        save({'model': 'openai/gpt-0-gone', 'effort': 'high'})
         _, error = self.run_pi('--session', str(copy), '--role', 'reviewer', '--adopt-role-for', rows[0]['id'])
         command = shlex.split(re.search(r'run `(pi [^`]+)`', error)[1])
         requests, error = self.run_pi(*command[1:])
@@ -251,6 +287,16 @@ class Recovery(unittest.TestCase):
         requests, error = self.run_pi('--session', str(copy))
         self.assertFalse(requests)
         self.assertIn('too large for every enabled model', error)
+        # The same search answers when permissions changed too.
+        self.f.restrict()
+        requests, error = self.run_pi('--session', str(copy))
+        self.assertFalse(requests)
+        self.assertIn('too large for every enabled model', error)
+        self.assertNotIn('/role recover', error)
+        save(300_000)
+        requests, error = self.run_pi('--session', str(copy))
+        self.assertFalse(requests)
+        self.assertIn('--model claude-bridge/claude-opus-5-6', error)
 
     def test_unsupported_role_record(self):
         path = self.saved()
@@ -505,10 +551,16 @@ class Recovery(unittest.TestCase):
         return expect
 
     def test_displayed_recovery_command(self):
+        # A record from another version: nothing in it is trusted, so the owner names the role.
         path = self.saved()
-        self.f.restrict()
+        path.write_text(path.read_text().replace('pi-harness:role/v1', 'pi-harness:role/v0'))
         expect = self.tui('--session', str(path))
-        expect('/role recover reviewer')
+        expect('/role recover')
+        expect('Resume as reviewer', b'/role recover reviewer\r')
+        before = path.read_text()
+        expect('/role recover', b'\x1b')
+        time.sleep(.25)
+        self.assertEqual(path.read_text(), before)  # Cancelled.
         expect('Resume as reviewer', b'/role recover reviewer\r')
         expect('Recovered reviewer', b'\r')
         self.f.s.answer = 'ANSWER_AFTER_RECOVERY'
@@ -543,7 +595,7 @@ class Recovery(unittest.TestCase):
         self.assertTrue((f.work / 'made').exists())
         self.assertIn('make the file', str(f.s.requests[-1]['messages']))
 
-    def compacted(self, *prompts):
+    def compacted(self, *prompts, ask='what is next?'):
         """A session whose saved summary is wrong about what the user decided."""
         f = self.fixture('test_context_baseline')
         f.pi('--role', 'engineer', prompt=prompts[0])
@@ -551,7 +603,7 @@ class Recovery(unittest.TestCase):
         for prompt in prompts[1:]:
             self.run_pi('--session', str(path), prompt=prompt)
         self.compact(path, summary='The database is undecided.')
-        requests, error = self.run_pi('--session', str(path), prompt='what is next?')
+        requests, error = self.run_pi('--session', str(path), prompt=ask)
         self.assertTrue(requests, error)
         return str(requests[0]['messages'])
 
@@ -561,6 +613,18 @@ class Recovery(unittest.TestCase):
         self.assertNotIn('OLD_TOPIC', text)
         self.assertIn('Newest 2 of 3 messages', text)
         self.assertIn('search recall first', text)
+
+    def test_replaced_instruction_is_not_replayed(self):
+        # The question shares two words with the old instruction and none with its correction.
+        ask = 'What is the database choice?'
+        text = self.compacted('Database choice: use MySQL', 'x' * 6100, 'Correction: use SQLite instead', ask=ask)
+        self.assertNotIn('MySQL', text)
+        self.assertIn('Correction: use SQLite instead', text)
+        self.assertIn('Newest 1 of 3 messages', text)
+        self.assertIn('Use recall to verify', text)
+        content = self.f.s.requests[-1]['messages'][-1]['content']
+        self.assertEqual(content if isinstance(content, str) else [part['text'] for part in content],
+                         ask if isinstance(content, str) else [ask])
 
     def test_recall_offsets(self):
         # Lowercase İ is two characters long.

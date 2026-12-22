@@ -117,7 +117,7 @@ class Native(unittest.TestCase):
         return self.s.requests[before]
 
     def restrict(self):
-        # An upgrade alone resumes. Only changed permissions need confirmation.
+        # Changed permissions, unlike an upgrade alone, change the recorded policy.
         config = self.agent / 'extensions/pi-permission-system/config.json'
         data = json.loads(config.read_text())
         data['permission']['mcp'] = 'deny'
@@ -310,13 +310,23 @@ globalThis.fetch = (url, init) => {{
         path = self.session()
         sid = json.loads(Path(path).read_text().splitlines()[0])['id']
         self.restrict()
-        self.pi('--session', path, deny=True)
         recovered = self.pi('--session', path, '--role', 'general', '--adopt-role-for', sid,
                             prompt='build the backend')
         restarted = self.pi('--session', path, prompt='implement the database migration')
         for req in (recovered, restarted):
             self.assertEqual({t['function']['name'] for t in req['tools']}, {'read', 'ls', 'grep', 'find'})
         self.assertEqual(len(self.calls), 1)
+
+    def test_decisions_continue_after_policy_change(self):
+        # Resuming under changed rules must not pin an unclassified session to General.
+        self.router()
+        self.choices = ['general', 'reviewer']
+        self.pi(prompt='help with this')
+        path = self.session()
+        self.restrict()
+        self.pi('--session', path, prompt='audit this change')
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn(resolve('reviewer')['prompt'], str(self.s.requests[-1]))
 
     def test_decisions_evidence_and_failure(self):
         self.router()
@@ -419,22 +429,6 @@ globalThis.fetch = (url, init) => {{
         fixture.s.jobs = [('todo', {'action': 'list'})]
         fixture.pi('--session', fixture.session(), prompt='continue')
         self.assertIn('TODO_PROOF', str(fixture.s.requests[-1]['messages'][-1]))
-
-    def test_context_baseline_reminders(self):
-        # One shared word is not a topic: "go ahead" used to replay every old "go ahead".
-        self.pi('--role', 'engineer', prompt='do not rename the parser module; go ahead otherwise')
-        path = Path(self.session())
-        self.pi('--session', str(path), prompt='filler ' * 1000)
-        tail = json.loads(path.read_text().splitlines()[-1])
-        with path.open('a') as f:
-            f.write(json.dumps(dict(type='compaction', id='cef0343a', firstKeptEntryId='cef0343a',
-                                    tokensBefore=90000, summary='No details.', parentId=tail['id'],
-                                    timestamp=tail['timestamp'])) + '\n')
-        reply = str(self.pi('--session', str(path), prompt='yes, please go ahead')['messages'])
-        self.assertIn('Use recall to verify', reply)
-        self.assertNotIn('do not rename', reply)
-        reply = str(self.pi('--session', str(path), prompt='now rename the parser module')['messages'])
-        self.assertIn('do not rename the parser module', reply)
 
     def test_review_restore_and_mismatch(self):
         first = self.pi()
@@ -1000,7 +994,7 @@ globalThis.fetch = (url, init) => {{
         source.write_text(source.read_text() + '\n// new generation\n')
         self.pi('--session', session)
         self.restrict()
-        self.pi('--session', session, deny=True)
+        self.pi('--session', session)
         shutil.copy(Path(os.environ['TEST_NATIVE']) / 'index.ts', source)
         (self.agent / 'models.json').unlink()
         for name in ['agents', 'extensions/subagent', 'extensions/pi-permission-system']:

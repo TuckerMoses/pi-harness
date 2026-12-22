@@ -204,7 +204,7 @@ class Fold(unittest.TestCase):
         env = dict(HOME=str(fixture.home), TMPDIR=str(fixture.home), PATH=RUNTIME['tools'] + ':' + RUNTIME['git'],
                    SHELL=RUNTIME['shell'], TERM='xterm-256color', LANG='C.UTF-8', PI_OFFLINE='1')
 
-        def terminal(width, *args, recover=False):
+        def terminal(width, *args, changed=False):
             screen = pyte.Screen(width, 60)
             stream = pyte.ByteStream(screen)
             fd, slave = pty.openpty()
@@ -263,17 +263,9 @@ class Fold(unittest.TestCase):
                     expect('printf LIVE_CODE')
                     self.assertTrue(any(fenced in str(m['content']) for m in fixture.s.requests[-1]['messages']
                                         if m['role'] == 'assistant'))
-                if recover:
-                    expect('/role recover frontend')
-                    os.write(fd, b'/role recover frontend\r')
-                    expect('Resume as frontend under current policy?')
-                    os.write(fd, b'\x1b')
-                    expect('Resume as frontend under current policy?', visible=False)
-                    expect('/role recover frontend')
-                    os.write(fd, b'/role recover frontend\r')
-                    expect('Resume as frontend under current policy?')
-                    os.write(fd, b'\r')
-                    expect('Recovered frontend')
+                if changed:
+                    expect('Permission rules changed')
+                    expect('frontend · gpt-6.3-astra')
                 expect('INSPECTED_ALL')
                 expect('printf RENDER_PROOF')
                 expect('Copy')
@@ -312,11 +304,11 @@ class Fold(unittest.TestCase):
             self.assertIn('EDIT_PROOF', (fixture.work / 'page1').read_text())
             self.assertEqual(len(fixture.calls), 2)
             return
-        # Changed permissions should be recoverable in the same TUI, without an answer
-        # or classifier request, and persist even if the user exits immediately.
+        # Changed permissions should not stop the session or make a request of any kind,
+        # and stay accepted even if the user exits immediately.
         fixture.restrict()
         count = len(fixture.s.requests)
-        terminal(122, '--session', path, recover=True)
+        terminal(122, '--session', path, changed=True)
         self.assertEqual(len(fixture.s.requests), count)
         request = fixture.pi('--session', path)
         self.assertEqual(request['model'], 'gpt-6.3-astra')

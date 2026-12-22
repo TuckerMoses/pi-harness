@@ -294,6 +294,25 @@ export default async function native(pi: ExtensionAPI) {
       if (canRecover) recoveryHint = `Role paused · /role recover ${role}`;
       stop(ctx, reason + (recoveryHint ? ` Run /role recover ${role} to use current policy.` : ' Check the original workspace and worker identity.'));
     }
+    // A saved model this build no longer offers must not strand the history. Never substitute
+    // one silently: the next request would send the conversation to a different model.
+    // If no enabled model is usable, the first reason stands.
+    const gone = /model not enabled|Missing catalog model|Unsupported effort/;
+    function replace(role: string, {model, effort}: Selection) {
+      const lost = `Saved model ${model} (${effort}) is unavailable`;
+      let small = false;
+      // The role's default, else the first enabled model that can hold the conversation.
+      for (const candidate of [{}, ...Object.values(choices.catalog).map(model => ({model}))]) {
+        try {
+          const spec = lookup(ctx, role, '', candidate, true);
+          small = true;
+          checkWindow(ctx, undefined, spec);
+          const file = session.getSessionFile()!.replaceAll("'", `'\\''`);
+          return stop(ctx, `${lost}. Exit Pi and run \`pi --session '${file}' --model ${spec.model} --thinking ${spec.effort}\``);
+        } catch { /* Try the next one. */ }
+      }
+      if (small) stop(ctx, `${lost}, and this conversation is too large for every enabled model. Enable a larger one and resume.`);
+    }
     // A resumed worker keeps its recorded selection; launch arguments only start a new one.
     if (child && launch && !marker) pending = launchSelection();
     if (marker?.type === 'custom' && !unsupported) {
@@ -309,34 +328,27 @@ export default async function native(pi: ExtensionAPI) {
       const selection = entry?.type === 'custom' ? entry.data as Selection & {overrides?: Partial<Selection>} : undefined;
       const missing = !selection?.model || !selection.effort || typeof selection.model !== 'string';
       const migrate = saved.policy !== policy || missing;
-      if (migrate && (!canRecover || recoverAs !== saved.role))
+      // Only the rules changed: the owner's own session continues in its role under the current
+      // rules, checked again below. A worker keeps the rules it was started with.
+      const updated = migrate && !missing && canRecover && !recoverAs;
+      if (migrate && !updated && (!canRecover || recoverAs !== saved.role))
         return offer(missing ? 'Missing managed selection; recovery uses role defaults.' : 'Permissions changed.', saved.role);
-      const explicit = Object.keys(pending).length > 0;
+      // A bad launch flag is its own error, unless the saved choice is unavailable as well.
+      const lost = ({model, effort}: Selection) => {
+        try { lookup(ctx, saved.role, '', {model, effort}, true); return false; }
+        catch (error) { return gone.test(String(error)); }
+      };
       if (provisional) pending = {...selection?.overrides, ...pending};
       // Explicit recovery reassigns the saved role, not its pending classification state.
-      await choose(ctx, saved.role, '', missing ? undefined : {model: selection.model, effort: selection.effort}, provisional && !migrate, migrate);
-      // A saved model this build no longer offers must not strand the history. Never substitute
-      // one silently: the next request would send the conversation to a different model.
-      if (canRecover && !missing && !explicit && /model not enabled|Missing catalog model|Unsupported effort/.test(blocked)) {
-        const gone = `Saved model ${selection.model} (${selection.effort}) is unavailable`;
-        let small = false;
-        // The role's default, else the first enabled model that can hold the conversation.
-        for (const candidate of [{}, ...Object.values(choices.catalog).map(model => ({model}))]) {
-          try {
-            const spec = lookup(ctx, saved.role, '', candidate, true);
-            small = true;
-            checkWindow(ctx, undefined, spec);
-            small = false;
-            const file = session.getSessionFile()!.replaceAll("'", `'\\''`);
-            stop(ctx, `${gone}. Exit Pi and run ` +
-              `\`pi --session '${file}'${migrate ? ` --role ${saved.role} --adopt-role-for ${session.getSessionId()}` : ''}` +
-              ` --model ${spec.model} --thinking ${spec.effort}\``);
-            break;
-          } catch { /* Try the next one. If none is usable, the first error stands. */ }
-        }
-        if (small) stop(ctx, `${gone}, and this conversation is too large for every enabled model. Enable a larger one and resume.`);
+      const unclassified = provisional && (!migrate || updated);
+      await choose(ctx, saved.role, '', missing ? undefined : {model: selection.model, effort: selection.effort}, unclassified, migrate);
+      if (canRecover && !missing && gone.test(blocked) && lost(selection)) replace(saved.role, selection);
+      if (updated && !blocked) {
+        const note = `Permission rules changed since this session was last used. It continues as ${roleName(active!)} under the current rules.`;
+        ctx.ui.notify(note, 'info');
+        if (!ctx.hasUI) console.error(note);
       }
-      if (provisional && requested && !blocked && !migrate) await choose(ctx, String(requested));
+      if (unclassified && requested && !blocked) await choose(ctx, String(requested));
     } else if (unsupported || branch.some(e => e.type === 'message')) {
       // Never infer authority from prose, or borrow the role of a sibling branch.
       const otherRole = !unsupported && session.getEntries().some(e => e.type === 'custom' && e.customType.startsWith('pi-harness:role/'));
