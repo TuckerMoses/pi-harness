@@ -36,7 +36,14 @@ elif 'build' in sys.argv:
     tree.mkdir(exist_ok=True)
     (tree / 'resources.json').write_text(json.dumps({{n: dict(extensions=['index.ts'], tools=['fixture_tool'],
         skills=[], prompts=[], themes=[], warnings=['FIXTURE_WARNING']) for n in names}}))
+    check = tree / 'check'
+    check.write_text({check!r})
+    check.chmod(0o755)
     print(tree)
+'''
+CHECK = '''#!/bin/sh
+echo "$1" >> "$HOME/checks"
+if test -e "$HOME/fail-check"; then echo "pi-pkg: FIXTURE_CLASH" >&2; exit 1; fi
 '''
 SWITCH = '''#!/bin/sh
 echo "$@" >> "$HOME/switches"
@@ -94,7 +101,7 @@ class Command(unittest.TestCase):
                 peerDependencies={'@earendil-works/pi-coding-agent': '*'})
         bin = self.home / 'bin'
         bin.mkdir()
-        for name, text in dict(nix=NIX.format(python=sys.executable, store=STORE), **{'highwind-switch': SWITCH}).items():
+        for name, text in dict(nix=NIX.format(python=sys.executable, store=STORE, check=CHECK), **{'highwind-switch': SWITCH}).items():
             (bin / name).write_text(text)
             (bin / name).chmod(0o755)
         self.env = dict(HOME=str(self.home), TMPDIR=str(self.home), PI_PKG_REGISTRY=f'http://127.0.0.1:{self.s.server_port}/',
@@ -208,6 +215,80 @@ class Command(unittest.TestCase):
         self.run_pkg('add', 'plain', fail='highwind-switch failed')
         self.assertEqual(self.state(), before)
 
+    def test_own_extensions_checked_before_switch(self):
+        before = self.state()
+        (self.home / 'fail-check').touch()
+        self.run_pkg('add', 'plain', fail='FIXTURE_CLASH')
+        self.assertEqual((self.home / 'checks').read_text(), f'{self.home}/.pi/agent\n')
+        self.assertFalse((self.home / 'switches').exists())
+        self.assertEqual(self.state(), before)
+        # Without a switch it is only a warning. Removing never needs a Pi that starts.
+        self.assertIn('warning: FIXTURE_CLASH', self.run_pkg('add', 'plain', '--no-switch'))
+        self.run_pkg('remove', 'plain')
+        self.assertEqual(len((self.home / 'checks').read_text().splitlines()), 2)
+
+    def test_other_files_stay(self):
+        directory = self.flake / 'pi/packages/plain'
+        directory.mkdir(parents=True)
+        (directory / 'notes.md').write_text('mine\n')
+        self.git('add', 'pi')
+        self.git('commit', '-qm', 'notes', '--', 'pi')
+        (directory / 'notes.md').write_text('mine, edited\n')
+        (directory / 'untracked').mkdir()
+        before = self.state()
+        (self.home / 'fail-switch').touch()
+        self.run_pkg('add', 'plain@1.0.0', fail='highwind-switch failed')
+        self.assertEqual(self.state(), before)
+        (self.home / 'fail-switch').unlink()
+        self.commit(self.run_pkg('add', 'plain@1.0.0'))
+        added = self.state()
+        (self.home / 'fail-switch').touch()
+        self.run_pkg('remove', 'plain', fail='highwind-switch failed')
+        self.assertEqual(self.state(), added)
+        (self.home / 'fail-switch').unlink()
+        text = self.run_pkg('remove', 'plain')
+        self.assertEqual((directory / 'notes.md').read_text(), 'mine, edited\n')
+        self.assertIn('kept pi/packages/plain', text)
+        self.commit(text)
+        self.assertEqual(self.git('show', '--name-only', '--format=').split(),
+                         ['pi/packages/plain/package-lock.json', 'pi/packages/plain/package.json'])
+        self.assertEqual(self.state(), before)
+
+    def test_locked_index(self):
+        lock = self.flake / '.git/index.lock'
+        before = self.state()
+        lock.touch()
+        self.run_pkg('add', 'plain', fail='git cannot track')
+        lock.unlink()
+        self.assertEqual(self.state(), before)
+
+        # Never committed: names only, then staged content. Both come back exactly.
+        self.run_pkg('add', 'plain')
+        for stage in [False, True]:
+            if stage:
+                self.git('add', 'pi')
+            added = self.state()
+            switches = (self.home / 'switches').read_text()
+            lock.touch()
+            self.run_pkg('remove', 'plain', fail='git cannot forget')
+            lock.unlink()
+            self.assertEqual(self.state(), added)
+            self.assertEqual((self.home / 'switches').read_text(), switches)
+            (self.home / 'fail-switch').touch()
+            self.run_pkg('remove', 'plain', fail='highwind-switch failed')
+            (self.home / 'fail-switch').unlink()
+            self.assertEqual(self.state(), added)
+        self.run_pkg('remove', 'plain')
+        shutil.rmtree(self.flake / 'pi')
+        self.assertEqual(self.state(), before)
+
+    def test_undo_reports_a_locked_index(self):
+        switch = self.home / 'bin/highwind-switch'
+        switch.write_text('#!/bin/sh\ntouch "$HOME/flake/.git/index.lock"\nexit 1\n')
+        text = self.run_pkg('add', 'plain', fail="could not put git's index back")
+        self.assertNotIn('back as it was', text)
+        self.assertFalse((self.flake / 'pi').exists())
+
 
 class Builder(unittest.TestCase):
     def build(self, *packages, reserved=(), managed=None):
@@ -235,8 +316,13 @@ class Builder(unittest.TestCase):
     def test_refusals(self):
         tool = TOOL % 'todo'
         self.assertIn('pi-pkg: pkg0 1.0.0 is not a Pi package', self.build({'package.json': {}, 'index.js': ''})[0])
-        self.assertIn('registers the tool todo, which the harness already manages',
+        for name in ['read', 'ls', 'grep', 'find', 'edit', 'write', 'bash']:
+            self.assertIn(f"pi-pkg: pkg0 1.0.0 registers the tool {name}, which would replace Pi's own",
+                          self.build({'package.json': {}, 'extensions/a.js': TOOL % name})[0])
+        self.assertIn('pi-pkg: pkg0 1.0.0 registers the tool todo, a name the harness keeps',
                       self.build({'package.json': {}, 'extensions/a.js': tool}, reserved=['todo'])[0])
+        late = 'export default pi => pi.on("session_start", () => (%s)(pi))' % (TOOL % 'read').removeprefix('export default ')
+        self.assertIn('pkg0 1.0.0 registers the tool read,', self.build({'package.json': {}, 'extensions/a.js': late})[0])
         # Pi exits at startup for each of these, so a switch would leave the owner without Pi.
         error = self.build({'package.json': {}, 'extensions/a.js': tool}, managed=tool)[0]
         self.assertIn('Tool "todo" conflicts with', error)
@@ -249,21 +335,114 @@ class Builder(unittest.TestCase):
         result, out = self.build({
             'package.json': {'pi': {'extensions': ['./good.js', './late.js', './gone.js'], 'skills': ['./skills'],
                                     'themes': ['./themes'], 'agents': ['./agents']}},
-            'good.js': TOOL % 'bash',
+            'good.js': TOOL % 'fixture',
             'late.js': 'export default pi => pi.on("session_start", () => { throw Error("LATE") })',
             'skills/single.md': '---\nname: single\ndescription: One file\n---\n',
             'skills/mute/SKILL.md': '---\nname: mute\n---\n',
             'themes/broken.json': '{',
         }, {'package.json': {}, 'prompts/only.md': 'text'})
         pkg = result['pkg0']
-        self.assertEqual(pkg['tools'], ['bash'])
+        self.assertEqual(pkg['tools'], ['fixture'])
         self.assertEqual(pkg['skills'], ['single'])
         self.assertTrue((out / 'skills/pkg0/single/SKILL.md').exists())
         warnings = '\n'.join(pkg['warnings'])
-        for part in ['./gone.js', 'pi.agents', 'LATE', "Pi's own bash tool", 'mute', 'broken.json']:
+        for part in ['./gone.js', 'pi.agents', 'LATE', 'mute', 'broken.json']:
             self.assertIn(part, warnings)
         self.assertEqual(result['pkg1']['warnings'], [])
         self.assertEqual(json.loads((out / 'extensions/package.json').read_text())['pi']['extensions'], ['./pkg0/good.js', './pkg0/late.js'])
+
+    def test_module_forms_and_workers(self):
+        commonjs = 'const x = pi => pi.registerTool({name: "%s", label: "t", description: "d", parameters: {type: "object"}, execute() {}});'
+        result, out = self.build({
+            'package.json': {'pi': {'extensions': ['./a.ts', './b.js', './c.js', './d.mjs']}},
+            'a.ts': 'import { name } from "./name.ts";\nexport default (pi: any): void => {' + (TOOL % 'x').removeprefix(
+                'export default pi => ').replace('"x"', 'name') + '}',
+            'name.ts': 'export const name: string = "typescript";',
+            'b.js': commonjs % 'plain' + 'module.exports = x',
+            'c.js': commonjs % 'compiled' + 'Object.defineProperty(exports, "__esModule", {value: true}); exports.default = x',
+            'd.mjs': TOOL % 'module',
+        })
+        self.assertIsInstance(result, dict, result)
+        names = {'typescript', 'plain', 'compiled', 'module'}
+        self.assertEqual(set(result['pkg0']['tools']), names)
+
+        # Pi finds the linked directory in every session. In a worker nothing may register.
+        home = out.parent / 'home'
+        extensions = home / '.pi/agent/extensions'
+        extensions.mkdir(parents=True)
+        (extensions / 'pi-packages').symlink_to(out / 'extensions')
+        (extensions / 'report.js').write_text(
+            'export default pi => pi.on("resources_discover", () => {'
+            'console.error("TOOLS " + pi.getAllTools().map(t => t.name).join(" ")); process.exit(0); })')
+        for env in [{}, {'PI_HERDR_AGENTS_SESSION': 'x'}, {'PI_SUBAGENT_AGENT': 'engineer'}, {'PI_SUBAGENT_CHILD': '1'}]:
+            proc = subprocess.run([RUNTIME['pi'], '--mode', 'rpc', '--no-session'], cwd=home, capture_output=True, text=True,
+                                  env=dict(env, HOME=str(home), TMPDIR=str(home), PATH=os.environ['PATH'], PI_OFFLINE='1'),
+                                  stdin=subprocess.DEVNULL, timeout=60)
+            [line] = [line for line in proc.stderr.splitlines() if line.startswith('TOOLS ')]
+            self.assertEqual(names & set(line.split()), set() if env else names, env)
+
+    def test_own_extensions(self):
+        result, out = self.build({'package.json': {}, 'extensions/a.js': TOOL % 'added'})
+        self.assertIsInstance(result, dict, result)
+        owner = out.parent / 'owner'
+        agent = owner / '.pi/agent'
+        hand = agent / 'extensions'
+        hand.mkdir(parents=True)
+        (agent / 'auth.json').write_text('{"FIXTURE_LOGIN": {}}')
+        (agent / 'sessions').mkdir()
+        (agent / 'sessions/old.jsonl').write_text('{}')
+        settings = agent / 'settings.json'
+
+        def check(fail=None):
+            before = {p: p.read_bytes() if p.is_file() else None for p in owner.rglob('*')}
+            proc = subprocess.run([os.environ['TEST_NODE'], os.environ['TEST_PI_BUILDER'], out.parent / 'spec.json', out, agent],
+                                  env=dict(HOME=str(owner), TMPDIR=str(out.parent), PATH=os.environ['PATH'], FIXTURE_KEY='x'),
+                                  capture_output=True, text=True, timeout=90)
+            self.assertEqual(proc.returncode != 0, fail is not None, proc.stderr)
+            self.assertIn(fail or '', proc.stderr)
+            self.assertEqual({p: p.read_bytes() if p.is_file() else None for p in owner.rglob('*')}, before)
+
+        clash = TOOL % 'added'
+        check()
+        # Fine: another tool, noise on stderr, no session, and no login or key in sight.
+        (hand / 'mine.js').write_text('''import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+const agent = homedir() + '/.pi/agent/', auth = agent + 'auth.json';
+if (process.env.FIXTURE_KEY || existsSync(agent + 'sessions/old.jsonl')
+  || (existsSync(auth) && readFileSync(auth, 'utf8').includes('FIXTURE_LOGIN'))) throw Error('LEAK');
+console.error('Error: NOISE');
+export default pi => { pi.on('session_start', () => process.exit(3)); (%s)(pi); };''' % (TOOL % 'mine').removeprefix('export default '))
+        # The switch replaces what it links itself, whatever is there now.
+        (hand / 'managed.js').write_text(clash)
+        check()
+        for path in ['clash.js', 'folder/index.ts']:
+            (hand / path).parent.mkdir(exist_ok=True)
+            (hand / path).write_text(clash)
+            check(fail='Tool "added" conflicts with')
+            # Turned off in the settings, it does not load.
+            settings.write_text(json.dumps({'extensions': ['-extensions/' + path]}))
+            check()
+            settings.unlink()
+            (hand / path).unlink()
+        (hand / 'broken.js').write_text('import "not-there"; export default () => {}')
+        check(fail='broken.js')
+        (hand / 'broken.js').unlink()
+
+        # Named in the settings: a file, a local package, an npm package, and one not installed.
+        package = agent / 'npm/node_modules/other'
+        for root in [owner / 'local', package]:
+            (root / 'extensions').mkdir(parents=True)
+            (root / 'package.json').write_text('{"version": "1.0.0"}')
+            (root / 'extensions/index.js').write_text(clash)
+        for value in [{'extensions': ['~/local/extensions/index.js']}, {'packages': ['../../local']}, {'packages': ['npm:other']}]:
+            settings.write_text(json.dumps(value))
+            check(fail='Tool "added" conflicts with')
+        settings.write_text(json.dumps({'packages': [{'source': 'npm:other', 'extensions': []}]}))
+        check()
+        settings.write_text(json.dumps({'packages': ['npm:absent']}))
+        check(fail='cannot check npm:absent')
+        settings.write_text('{')
+        check(fail='cannot check your own extensions')
 
 
 class Tools(unittest.TestCase):
@@ -313,6 +492,17 @@ class Tools(unittest.TestCase):
         self.s.jobs = [('fixture_note', {})]
         self.pi('--role', 'architect')
         self.assertIn('FIXTURE_ANSWER', json.dumps(self.s.requests[-1]))
+
+    def test_built_check(self):
+        def check():
+            return subprocess.run([os.environ['TEST_PI_PACKAGES'] + '/check', self.agent], capture_output=True, text=True, timeout=90,
+                                  env=dict(HOME=str(self.home), TMPDIR=str(self.home), PATH=os.environ['PATH']))
+        proc = check()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        (self.agent / 'extensions/mine.js').write_text(TOOL % 'fixture_note')
+        proc = check()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('Tool "fixture_note" conflicts with', proc.stderr)
 
     def test_workers_get_none(self):
         self.link()

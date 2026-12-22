@@ -34,7 +34,14 @@ let
     extensions = lib.mapAttrs' (path: file: lib.nameValuePair (lib.removePrefix extensionDir path) "${file.source}")
       (lib.filterAttrs (path: file: lib.hasPrefix extensionDir path && path != extensionDir + "pi-packages" && file.enable)
         config.home.file);
-    reserved = lib.optionals cfg.native.enable [ "subagent" "subagent_done" "caller_ping" "bg_wait" ];
+    # Every tool the harness and its delegation packages register, whether or not it is on now:
+    # roles, workers and permission rules know these by name only.
+    reserved = lib.optionals cfg.native.enable [
+      "recall" "output_page" "todo" "bg_wait" "caller_ping" "caller_notify" "contact_supervisor"
+      "subagent" "subagent_done" "subagent_launch" "subagent_supervisor" "subagent_send" "subagent_stop"
+      "subagent_interrupt" "subagent_cancel" "subagent_resume" "subagents_list" "subagents_write_task_models"
+      "worktree_list" "worktree_remove"
+    ];
   };
   extensionDir = ".pi/agent/extensions/";
   installed = packages.names != [];

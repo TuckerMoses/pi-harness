@@ -10,13 +10,15 @@ Usage: pi-pkg add NAME[@VERSION] [--yes] [--no-switch]
 
 Keeps one directory per Pi package in your Home Manager flake: a generated package.json with
 one exact version, and the package-lock.json whose hashes pin it and its dependencies. Builds
-them, then runs highwind-switch (home-manager switch if there is none). If a step fails, the
-directory is put back as it was. Nothing is committed: it ends by printing the command to run.
+them, then runs highwind-switch (home-manager switch if there is none). If a step fails, both
+files are put back as they were. Nothing is committed: it ends by printing the command to run.
 
   add       Looks NAME up on the npm registry (the latest version unless you give one), shows
             what it is, asks, then builds and switches. For a package you already have, moves it
             to that version. Install scripts never run. Its extensions run as you, in Pi.
-  remove    Deletes the package's directory, then switches.
+            Before switching, checks that Pi starts with your own extensions too.
+  remove    Deletes the package's two files, and its directory if that leaves it empty, then
+            switches.
   list      Prints the packages and their versions.
 
   --yes          Do not ask. Without a terminal, add never asks.
@@ -88,12 +90,13 @@ config=${config:-$(id -un)@${host%%.*}}
 option="$flake#homeConfigurations.\"$config\".config.programs.pi-harness"
 
 tmp=$(mktemp -d)
-undo=0
+undo=0 keep=0
 finish() {
   status=$?
   trap - EXIT
+  trap '' INT TERM HUP
   if ((undo)); then restore; fi
-  rm -rf "$tmp"
+  ((keep)) || rm -rf "$tmp"
   exit "$status"
 }
 trap finish EXIT
@@ -126,24 +129,62 @@ have=""
 [[ ! -e $dir/package.json ]] || have=$(jq -r '.dependencies[]' "$dir/package.json")
 
 # ── Undo ─────────────────────────────────────────────────────────────────────
-# Our directory and our index entries only; never the rest of the checkout or index.
-new=()
-top=""
+# Two files, their index entries and the directories made for them are ours; never anything else
+# in the package's directory, the checkout or the index. Armed until the last step is done.
+files=(package.json package-lock.json)
+paths=("$rel/package.json" "$rel/package-lock.json")
+made=() unstaged=()
+entries=""
+index() { git -C "$root" ls-files -s -- "${paths[@]}"; }
 begin() {
-  if [[ -e $dir ]]; then cp -a "$dir" "$tmp/before"; fi
-  top=$dir
-  while [[ ! -e $(dirname "$top") ]]; do top=$(dirname "$top"); done
+  local at=$dir file
+  while [[ ! -e $at ]]; do
+    made+=("$at")
+    at=$(dirname "$at")
+  done
+  mkdir "$tmp/before"
+  for file in "${files[@]}"; do
+    if [[ -e $dir/$file || -L $dir/$file ]]; then cp -a "$dir/$file" "$tmp/before/"; fi
+  done
+  if [[ -n $tracked ]]; then
+    entries=$(index)
+    # Names git knows without content (add -N), which ls-files does not tell apart.
+    git -C "$root" diff-files -z --name-only --diff-filter=A -- "${paths[@]}" > "$tmp/unstaged"
+    mapfile -d '' -t unstaged < "$tmp/unstaged"
+  fi
   undo=1
 }
-restore() {
-  if ((${#new[@]})); then git -C "$root" update-index --force-remove -- "${new[@]}" || true; fi
-  rm -rf "$dir"
-  if [[ -e $tmp/before ]]; then
-    cp -a "$tmp/before" "$dir"
-  elif [[ $top != "$dir" ]]; then
-    find "$top" -depth -type d -empty -delete
+restore_index() {
+  [[ $(index) != "$entries" ]] || return 0
+  git -C "$root" update-index --force-remove -- "${paths[@]}" || return 1
+  if [[ -n $entries ]]; then
+    git -C "$root" update-index --index-info <<< "$entries" || return 1
   fi
-  echo "pi-pkg: $rel is back as it was" >&2
+  if ((${#unstaged[@]})); then
+    git -C "$root" update-index --force-remove -- "${unstaged[@]}" || return 1
+    git -C "$root" add -N -- "${unstaged[@]}" || return 1
+  fi
+}
+restore() {
+  local file ok=1
+  for file in "${files[@]}"; do
+    if [[ -e $tmp/before/$file || -L $tmp/before/$file ]]; then
+      mkdir -p "$dir" || ok=0
+      cp -a --remove-destination "$tmp/before/$file" "$dir/" || ok=0
+    else
+      rm -f "$dir/$file" || ok=0
+    fi
+  done
+  if ((${#made[@]})); then rmdir "${made[@]}" 2> /dev/null || true; fi
+  if ((!ok)); then
+    keep=1
+    echo "pi-pkg: could not put $rel back; the files it had are in $tmp/before" >&2
+  fi
+  if [[ -n $tracked ]] && ! restore_index; then
+    ok=0
+    echo "pi-pkg: could not put git's index back for $rel (is it locked?); see git -C $root status" >&2
+  fi
+  ((!ok)) || echo "pi-pkg: $rel is back as it was" >&2
 }
 
 # ── Add ──────────────────────────────────────────────────────────────────────
@@ -204,33 +245,53 @@ if [[ $cmd == add ]]; then
 
   begin
   mkdir -p "$dir"
-  cp "$tmp/npm/package.json" "$tmp/npm/package-lock.json" "$dir/"
+  cp --remove-destination "$tmp/npm/package.json" "$tmp/npm/package-lock.json" "$dir/"
   # A flake sees only files git knows about; record the names, stage no content.
   if [[ -n $tracked ]]; then
-    for file in package.json package-lock.json; do
-      git -C "$root" ls-files --error-unmatch -- "$rel/$file" > /dev/null 2>&1 && continue
-      new+=("$rel/$file")
-      git -C "$root" add -N -- "$rel/$file" || die "git cannot track $rel/$file (is it ignored?)"
-    done
+    git -C "$root" add -N -- "${paths[@]}" || die "git cannot track $rel (is it ignored, or git's index locked?)"
   fi
+  commit=("${paths[@]}")
 else
   [[ -n $have ]] || die "$name is not installed; pi-pkg list shows what is"
   version=$have
   begin
-  rm -rf "$dir"
+  # Names never committed are forgotten, before anything else: a locked index stops it here.
+  commit=() forget=()
+  if [[ -n $tracked ]]; then
+    for path in "${paths[@]}"; do
+      if git -C "$root" cat-file -e "HEAD:$path" 2> /dev/null; then commit+=("$path"); else forget+=("$path"); fi
+    done
+  fi
+  if ((${#forget[@]})); then
+    git -C "$root" update-index --force-remove -- "${forget[@]}" || die "git cannot forget $rel (is its index locked?)"
+  fi
+  rm -f "$dir/package.json" "$dir/package-lock.json"
+  rmdir "$dir" 2> /dev/null || say "kept $rel, which has other files"
 fi
 
 # ── Build and switch ─────────────────────────────────────────────────────────
+# The build and the check name a package problem on lines of their own.
+reason() { sed -n 's/^.*pi-pkg: //p' "$tmp/err" | awk '!seen[$0]++'; }
 # Without a switch, remove does not build: that is the way out when several packages broke at once.
 if [[ $cmd == add ]] || ((switch)); then say "building"; fi
 if { [[ $cmd == add ]] || ((switch)); } && ! tree=$(nix "${nixFlags[@]}" build --no-link --print-out-paths "$option.packages.tree" 2> "$tmp/err"); then
-  # The build names a package problem on lines of its own; otherwise show Nix's.
-  why=$(sed -n 's/^.*pi-pkg: //p' "$tmp/err" | awk '!seen[$0]++')
+  why=$(reason)
   die "${why:-the build failed: $(tail -20 "$tmp/err")}"
 fi
 if [[ $cmd == add ]]; then
   jq -r --arg n "$name" '.[$n] | (["extensions", "tools", "skills", "prompts", "themes"][] as $k
     | select(.[$k] | length > 0) | "  \($k): \(.[$k] | join(", "))"), (.warnings[] | "  warning: \(.)")' "$tree/resources.json"
+  # The build cannot see extensions Home Manager does not link. Removing one never adds a clash.
+  if ! TMPDIR=$tmp "$tree/check" "$HOME/.pi/agent" > /dev/null 2> "$tmp/err"; then
+    why=$(reason)
+    why=${why:-could not check your own extensions: $(tail -20 "$tmp/err")}
+    if ((switch)); then
+      die "$why
+Nothing was switched. If this happens only because the check runs in an empty home, add it with
+--no-switch and run the switch yourself."
+    fi
+    say "warning: $why"
+  fi
 fi
 if ((switch)); then
   say "switching"
@@ -248,11 +309,9 @@ undo=0
 if [[ $cmd == add ]]; then say "added $name $version"; else say "removed $name $version"; fi
 ((switch)) || echo "Not switched; run highwind-switch to apply it."
 if ((switch)); then echo "Open Pi sessions pick it up with /reload."; fi
-[[ -n $tracked ]] || exit 0
-if [[ $cmd == remove ]] && ! git -C "$root" cat-file -e "HEAD:$rel" 2> /dev/null; then
-  # Never committed: forget the names, and there is nothing to commit.
-  git -C "$root" rm -r -q --cached --ignore-unmatch -- "$rel"
-  exit 0
-fi
+# A package that was never committed leaves nothing to commit when it goes.
+if [[ -z $tracked ]] || ((!${#commit[@]})); then exit 0; fi
 echo "To keep it, review and commit:"
-printf "git -C %q commit -m 'pi packages: %s %s %s' -- %q\n" "$root" "$cmd" "$name" "$version" "$rel"
+printf "git -C %q commit -m 'pi packages: %s %s %s' --" "$root" "$cmd" "$name" "$version"
+printf ' %q' "${commit[@]}"
+echo

@@ -103,7 +103,7 @@ export default async function native(pi: ExtensionAPI) {
 
   // Tools from packages the owner added with pi-pkg, whenever they register. Direct sessions
   // only, never part of a role or its record, so adding or removing a package strands no session.
-  // A replacement for a built-in tool stays limited to the roles that have that tool.
+  // Packages load nothing in workers and may not replace a built-in tool; pi-packages.mjs sees to both.
   const builtins = ['read', 'ls', 'grep', 'find', 'edit', 'write', 'bash'];
   const added = join(getAgentDir(), 'extensions/pi-packages') + '/';
   const usable = (spec: Role) => !direct() ? spec.tools : [...new Set([...spec.tools, ...pi.getAllTools()

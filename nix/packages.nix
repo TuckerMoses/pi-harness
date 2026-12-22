@@ -3,8 +3,10 @@
 { pkgs, pi, directory ? null, extensions ? {}, reserved ? [], locks ? null, sources ? {} }:
 let
   inherit (pkgs) lib;
+  # pi-pkg leaves a directory that has other files in it, so only package.json marks a package.
   folders = if directory == null || !builtins.pathExists directory then []
-    else builtins.attrNames (lib.filterAttrs (_: type: type == "directory") (builtins.readDir directory));
+    else builtins.filter (folder: builtins.pathExists (directory + "/${folder}/package.json"))
+      (builtins.attrNames (lib.filterAttrs (_: type: type == "directory") (builtins.readDir directory)));
   # Tests give `locks` and local `sources`; the module only ever gives `directory`.
   found = if locks != null then locks else map (folder: {
     package = lib.importJSON (directory + "/${folder}/package.json");
@@ -30,13 +32,19 @@ let
     };
   });
   packages = map load found;
+  spec = pkgs.writeText "pi-packages.json" (builtins.toJSON { inherit pi packages extensions reserved; });
+  builder = "${pkgs.nodejs_24}/bin/node ${./pi-packages.mjs} ${spec}";
 in {
   names = map (p: p.name) packages;
-  tree = pkgs.runCommand "pi-packages" {
-    spec = builtins.toJSON { inherit pi packages extensions reserved; };
-    passAsFile = [ "spec" ];
-  } ''
-    ${pkgs.nodejs_24}/bin/node ${./pi-packages.mjs} "$specPath" "$out"
+  # `check AGENT_DIR` starts Pi with this tree and the owner's own extensions; pi-pkg runs it
+  # before a switch, outside the build sandbox.
+  tree = pkgs.runCommand "pi-packages" {} ''
+    ${builder} "$out"
+    cat > "$out/check" <<EOF
+    #!${pkgs.runtimeShell}
+    exec ${builder} "$out" "\$1"
+    EOF
+    chmod +x "$out/check"
   '';
   command = pkgs.writeShellApplication {
     name = "pi-pkg";
