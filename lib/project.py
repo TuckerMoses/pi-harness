@@ -19,7 +19,7 @@ supplying source, design rationale, expected outcomes or suggested clicks. Summa
 push, deploy or change machine configuration without explicit project authorization.'''
 
 
-def profile(role, *, expanded=False, panes=False):
+def profile(role, *, expanded=False, panes=False, web=False):
     canonical = PROFILES['aliases'].get(role, role)
     if canonical not in PROFILES['project']:
         raise ValueError('unknown managed role; see the role map in PROJECT.md')
@@ -47,7 +47,11 @@ def profile(role, *, expanded=False, panes=False):
         if canonical == 'tester':
             p['prompt'] += ' Work from the contract independently. Edit only tests, not production files.'
         if canonical == 'researcher':
-            p['prompt'] += ' This profile is local only. Ask the operator for missing documents.'
+            if web:
+                p['tools'].extend(PROFILES['packages']['web']['tools'])
+                p['prompt'] += ' ' + PROFILES['packages']['web']['prompt']
+            else:
+                p['prompt'] += ' This profile is local only. Ask the operator for missing documents.'
     return p
 
 

@@ -1,4 +1,4 @@
-{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, todo ? false, bridge ? null, bench ? null, reviewClaude ? false, router ? "local" }:
+{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, todo ? false, bridge ? null, bench ? null, reviewClaude ? false, router ? "local", web ? null }:
 assert !expandedRoles || autoMode;
 let
   # Only ship the policy library, not the benchmark runner or task fixtures.
@@ -67,6 +67,11 @@ in pkgs.runCommand "pi-native-roles" {} ''
       catalog = pkgs.lib.filterAttrs (_: id: bridge != null || pkgs.lib.hasPrefix "openai/" id) catalog;
     }}' \
     --replace-fail '@edits@' '${edits}' \
+    --replace-fail '@web@' '${if web == null then "" else "${web}/index.ts"}' \
+    --replace-fail '@webRules@' '${builtins.toJSON (if web == null then null else {
+      inherit (web) provider;
+      inherit (profiles.packages.web) roles tools;
+    })}' \
     --replace-fail '@context@' '${builtins.toJSON context}' \
     --replace-fail '@fable@' '${if bridge == null then "" else "${fable}/src/index.ts"}' \
     --replace-fail '@lookup@' '${lookup}' \
