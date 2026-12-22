@@ -909,6 +909,26 @@ globalThis.fetch = (url, init) => {{
         self.assertEqual(self.s.reviews, [])
         self.assertFalse((self.work / 'unexpected.txt').exists())
 
+    def test_automode_uncovered_model(self):
+        # Without permission to send this model's actions to the reviewer, refuse. Deferring would
+        # open a dialog that unattended work cannot answer.
+        source = self.agent / 'extensions/pi-harness/index.ts'
+        code = source.read_text()
+        adapter = Path(code.split("const auto = '")[1].split("'")[0])
+        text = adapter.read_text()
+        self.assertEqual(text.count("ctx.model?.provider === 'openai'"), 1)
+        copy = source.with_name('uncovered.ts')
+        copy.write_text(text.replace("ctx.model?.provider === 'openai'", "ctx.model?.provider === 'covered'"))
+        source.write_text(code.replace(str(adapter), str(copy)))
+        self.s.reviews = []
+        self.s.jobs = [('bash', {'command': 'touch unexpected.txt'})]
+        self.pi('--role', 'engineer', '--model', 'astra', prompt='run the local checks')
+        reply = [str(r['messages'][-1]) for r in self.s.requests][-1]
+        self.assertIn('does not cover this session', reply)
+        self.assertIn('/automode off', reply)
+        self.assertNotIn('gpt-6-luna', [r['model'] for r in self.s.requests])
+        self.assertFalse((self.work / 'unexpected.txt').exists())
+
     def test_automode_routine(self):
         # Reading and tests run at once. Lookalikes, writes and hidden arguments are reviewed.
         (self.work / 'fixture').write_text('b\na\nFILE_OK\n')

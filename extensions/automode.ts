@@ -77,6 +77,9 @@ const operatorOnly: Verdict = {kind: 'deny', reason: 'Only the operator can appr
   'configuration or an unverifiable request). Do not work around it. Continue without it, and in your reply name what you need: ' +
   'the operator can do it, or run /automode off to be asked directly.'};
 
+const uncovered: Verdict = {kind: 'deny', reason: 'Automatic review does not cover this session\'s model. Do not work around it. ' +
+  'Continue without this action, and in your reply name what you need: the operator can run /automode off to be asked directly.'};
+
 type Projection = ReturnType<ExtensionContext['sessionManager']['buildSessionProjection']>;
 
 // Pair only the current direct input with its immediate, completed predecessor.
@@ -137,8 +140,8 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
     async handler(args, ctx) {
       if (args.trim() === 'off') { enabled = false; invalidate(); }
       if (args.trim() === 'on') enabled = true;
-      const ready = enabled && unregister && allowed(ctx);
-      ctx.ui.notify(ready ? `Auto review: openai/${model}` : 'Manual approvals', 'info');
+      ctx.ui.notify(!enabled || !unregister ? 'Manual approvals' : allowed(ctx) ? `Auto review: openai/${model}` :
+        'Auto review does not cover this model, so actions that need approval are refused. /automode off asks you instead.', 'info');
     },
   });
   let unregister: (() => void) | undefined;
@@ -153,7 +156,7 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
       // A typed /skill:NAME comes from an operator at the keyboard, so it may ask.
       if (!enabled || ask.source === 'skill_input') return {kind: 'defer'};
       const call = current.getStore();
-      if (call && !allowed(call.ctx)) return {kind: 'defer'}; // Manual approvals; /automode status says so.
+      if (call && !allowed(call.ctx)) return uncovered;
       if (!call || ask.forwarding || ask.source !== 'tool_call' || ask.ruleFloor) return operatorOnly;
       const {ctx, event} = call;
       if (ctx.sessionManager.getSessionId() !== id || ask.toolCallId !== event.toolCallId ||
