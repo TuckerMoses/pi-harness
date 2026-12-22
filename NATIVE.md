@@ -20,6 +20,7 @@ programs.pi-harness = {
   # native.reviewClaude = true;    # disclose selected Claude context to Luna; requires autoMode
   native.capture = true;            # optional; preview noisy native results
   native.recovery = true;           # optional; current-branch history after compaction
+  native.todo = true;               # optional; visible task list (rpiv-todo 2.16.0), /todos, Ctrl+Shift+T collapses it
   lowVerbosity = true;              # optional; reasoning effort is independent
   betterRender = true;              # optional; text-only Markdown and code blocks
   tidy = true;                      # optional; group calls and fold settled turns

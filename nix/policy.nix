@@ -1,5 +1,5 @@
 # Native worker definitions and permission files. No separate agent home.
-{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, autoMode ? false, expandedRoles ? false, capture ? false, recovery ? false }:
+{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, autoMode ? false, expandedRoles ? false, capture ? false, recovery ? false, todo ? false }:
 assert !expandedRoles || autoMode;
 let
   # Only a standalone pane runs the native adapter with the complete tool event.
@@ -125,6 +125,7 @@ let
       bg_wait = "allow";
     } // lib.optionalAttrs capture { output_page = "allow"; }
       // lib.optionalAttrs recovery { recall = "allow"; }
+      // lib.optionalAttrs todo { todo = "allow"; }
       // lib.optionalAttrs panes {
       subagent_done = "allow";
       caller_ping = "allow";

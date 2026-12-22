@@ -397,6 +397,21 @@ globalThis.fetch = (url, init) => {{
         review = self.pi('--role', 'review')
         self.assertEqual({t['function']['name'] for t in review['tools']}, {'read', 'grep', 'find', 'ls', 'recall'})
 
+    def test_tasks_survive_resume(self):
+        from unittest.mock import patch
+        fixture = Native('test_context_baseline')
+        self.addCleanup(fixture.doCleanups)
+        with patch.dict(os.environ, TEST_BASELINE=os.environ['TEST_TASKS'],
+                        TEST_BASELINE_PROJECT=os.environ['TEST_TASKS_PROJECT']):
+            fixture.setUp()
+        fixture.s.jobs = [('todo', {'action': 'create', 'subject': 'TODO_PROOF'})]
+        first = fixture.pi('--role', 'lead')
+        self.assertIn('todo', {t['function']['name'] for t in first['tools']})
+        self.assertIn('TODO_PROOF', str(fixture.s.requests[-1]['messages'][-1]))
+        fixture.s.jobs = [('todo', {'action': 'list'})]
+        fixture.pi('--session', fixture.session(), prompt='continue')
+        self.assertIn('TODO_PROOF', str(fixture.s.requests[-1]['messages'][-1]))
+
     def test_review_restore_and_mismatch(self):
         first = self.pi()
         session = self.session()

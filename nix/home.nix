@@ -11,14 +11,14 @@ let
   references = lib.mapAttrs (_: document) cfg.team.references;
   frontendDesign = if cfg.project.frontendDesign == null then null else document cfg.project.frontendDesign;
   panes = cfg.native.backend == "herdr";
-  inherit (cfg.native) capture recovery autoMode expandedRoles;
-  project = import ./policy.nix { inherit pkgs extensions references frontendDesign panes capture recovery autoMode expandedRoles; };
+  inherit (cfg.native) capture recovery todo autoMode expandedRoles;
+  project = import ./policy.nix { inherit pkgs extensions references frontendDesign panes capture recovery todo autoMode expandedRoles; };
   inherit (cfg.native) modelPreset reviewClaude;
   claudeEnabled = cfg.native.fable || modelPreset == "claude" || cfg.native.claude;
   bench = import ./runtime.nix (runtime // { inherit project frontendDesign panes modelPreset claudeEnabled; }
     // lib.optionalAttrs cfg.browser.enable { inherit preview; });
   native = import ./native.nix {
-    inherit pkgs extensions panes capture recovery autoMode expandedRoles;
+    inherit pkgs extensions panes capture recovery todo autoMode expandedRoles;
     inherit (cfg.native) router;
     runtime = bench.nativeRuntime;
     bridge = if claudeEnabled then runtime.bridge else null;
@@ -53,6 +53,7 @@ in {
     native.reviewClaude = lib.mkEnableOption "send Claude actions, instructions and selected history to OpenAI Luna for approval review";
     native.capture = lib.mkEnableOption "bounded previews and branch-local paging for oversized native results in direct shell roles";
     native.recovery = lib.mkEnableOption "branch-local reminders and recall after ordinary Pi compaction";
+    native.todo = lib.mkEnableOption "a visible task list that survives compaction and reload";
     native.autoMode = lib.mkEnableOption "pi-automode review of shell and delegation asks via OpenAI subscription Luna";
     native.expandedRoles = lib.mkEnableOption "writable General and reviewed shell checks for specialists and Herdr workers (requires autoMode)";
     native.router = lib.mkOption {
@@ -92,8 +93,8 @@ in {
         notify < review && review < pause && pause < ceiling);
       message = "Pi usage thresholds require notify < review < pause < ceiling.";
     } {
-      assertion = !(capture || recovery || autoMode || claudeEnabled || cfg.native.router != "local") || cfg.native.enable;
-      message = "Capture, recovery, auto mode, Fable and Decisions require native roles.";
+      assertion = !(capture || recovery || todo || autoMode || claudeEnabled || cfg.native.router != "local") || cfg.native.enable;
+      message = "Capture, recovery, todo, auto mode, Fable and Decisions require native roles.";
     } {
       assertion = modelPreset != "claude" || panes;
       message = "The Claude preset needs Herdr for managed Claude workers.";

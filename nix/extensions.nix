@@ -157,6 +157,21 @@ in {
     tar -xf "$src" -C "$out" --strip-components=1
     test -s "$out/pi/index.js"
   '';
+  todo = pkgs.runCommand "rpiv-todo-2.16.0" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/@juicesharp/rpiv-todo/-/rpiv-todo-2.16.0.tgz";
+      hash = "sha512-grswKNfdkIWOhKTeMen3jW3vzVmgV7bTBjyoi3EhnTXASG40+t04RbPb68ww+oqkqbjiTnxHZGvGwwaCzUZ1Fw==";
+    };
+    config = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/@juicesharp/rpiv-config/-/rpiv-config-2.16.0.tgz";
+      hash = "sha512-T4nN/hlBYhPABUZubxDUj6nW0i+aRBjagHy3GmqJcEzHVpnLMR32V7EDDAwV7d98nmOkcuSdQi7RZPtMwt6VpA==";
+    };
+  } ''
+    mkdir -p "$out/node_modules/@juicesharp/rpiv-config"
+    tar xf "$src" -C "$out" --strip-components=1
+    tar xf "$config" -C "$out/node_modules/@juicesharp/rpiv-config" --strip-components=1
+    test -s "$out/index.ts"
+  '';
   billion = npm {
     pname = "billion-context";
     version = "0.1.219";

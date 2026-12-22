@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { getAgentDir, parseArgs, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import permissions from '@permissions@';
-const context: {capture?: string; recovery?: string} = JSON.parse('@context@');
+const context: {capture?: string; recovery?: string; todo?: string} = JSON.parse('@context@');
 
 const tag = 'pi-harness:role/v1';
 const choiceTag = 'pi-harness:selection/v1';
@@ -164,6 +164,7 @@ export default async function native(pi: ExtensionAPI) {
       if (!child) {
         if (context.recovery) spec.tools.push('recall');
         if (context.capture && spec.tools.includes('bash')) spec.tools.push('output_page');
+        if (context.todo) spec.tools.push('todo');
       }
       if (spec.role === 'orchestrator') await delegation(ctx);
       else if (loaded) throw Error('Restart Pi to unload delegation before changing roles');
@@ -513,6 +514,7 @@ export default async function native(pi: ExtensionAPI) {
     }
     if (context.recovery) (await import(context.recovery)).default(pi);
     if (context.capture) (await import(context.capture)).default(pi);
+    if (context.todo) await (await import(context.todo)).default(pi);
   }
   ready = true;
 }

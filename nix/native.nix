@@ -1,4 +1,4 @@
-{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, bridge ? null, bench ? null, reviewClaude ? false, router ? "local" }:
+{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, todo ? false, bridge ? null, bench ? null, reviewClaude ? false, router ? "local" }:
 assert !expandedRoles || autoMode;
 let
   # Only ship the policy library, not the benchmark runner or task fixtures.
@@ -9,7 +9,8 @@ let
     ] ++ pkgs.lib.optional (bridge != null) ../lib/native_fable.py);
   };
   context = pkgs.lib.optionalAttrs recovery { recovery = ../extensions/recovery.ts; }
-    // pkgs.lib.optionalAttrs capture { capture = ../extensions/capture.ts; };
+    // pkgs.lib.optionalAttrs capture { capture = ../extensions/capture.ts; }
+    // pkgs.lib.optionalAttrs todo { todo = "${extensions.todo}/index.ts"; };
   claude = pkgs.writeShellScript "pi-fable-child" ''
     export PI_HARNESS_RUNTIME=${runtime}
     exec ${pkgs.python3}/bin/python3 -EB ${src}/native_fable.py "$@"

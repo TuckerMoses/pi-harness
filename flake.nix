@@ -31,6 +31,9 @@
       baselineProject = import ./nix/policy.nix (baseline // { inherit pkgs extensions; });
       baselineRuntime = import ./nix/runtime.nix (runtime // { project = baselineProject; });
       nativeBaseline = import ./nix/native.nix (baseline // { inherit pkgs extensions; runtime = baselineRuntime.nativeRuntime; });
+      tasksProject = import ./nix/policy.nix { inherit pkgs extensions; todo = true; };
+      tasksRuntime = import ./nix/runtime.nix (runtime // { project = tasksProject; });
+      nativeTasks = import ./nix/native.nix { inherit pkgs extensions; todo = true; runtime = tasksRuntime.nativeRuntime; };
     in {
       homeManagerModules.default = import ./nix/home.nix { inherit runtime preview; };
       checks.${system} = {
@@ -44,6 +47,7 @@
         export TEST_EXPANDED=${expandedNative} TEST_EXPANDED_PROJECT=${expandedProject}
         export TEST_DECISIONS=${import ./nix/native.nix { inherit pkgs extensions; runtime = bench.nativeRuntime; router = "gemini"; }}
         export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
+        export TEST_TASKS=${nativeTasks} TEST_TASKS_PROJECT=${tasksProject}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.pi-btw}
         export JOURNEY_LIB=${./lib} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
         export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver
