@@ -44,6 +44,8 @@ class TestProfiles(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve('lead', packages=['nicobailon', 'tintinweb'])
         with self.assertRaises(ValueError):
+            resolve('lead', packages=['herdr'])
+        with self.assertRaises(ValueError):
             resolve('user', packages=['ponytail'])
         self.assertEqual(resolve('code', 'example/model-x')['model'], 'example/model-x')
 

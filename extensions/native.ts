@@ -9,6 +9,7 @@ import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { estimateTokens, getAgentDir, parseArgs, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import permissions from '@permissions@';
 import edits, { editTotals } from '@edits@/extensions/edits.ts';
+import workers from '@edits@/extensions/workers.ts';
 const context: {capture?: string; recovery?: string; todo?: string; memory?: string} = JSON.parse('@context@');
 
 const tag = 'pi-harness:role/v1';
@@ -21,7 +22,9 @@ const reviewClaude = '@reviewClaude@' === 'true';
 const choices: {roles: string[]; catalog: Record<string, string>} = JSON.parse('@choices@');
 const models = Object.keys(choices.catalog);
 // Advice for one model, keyed by short name. Never part of a role's tools or permissions.
-const notes: Record<string, string> = JSON.parse(readFileSync('@edits@/lib/profiles.json', 'utf8')).modelNotes ?? {};
+const registry = JSON.parse(readFileSync('@edits@/lib/profiles.json', 'utf8'));
+const notes: Record<string, string> = registry.modelNotes ?? {};
+const control: string[] = registry.workerControls; // The Lead's tools for running workers.
 const efforts = ['low', 'medium', 'high', 'xhigh'];
 type Selection = { model: string; effort: ReturnType<ExtensionAPI['getThinkingLevel']> };
 type Role = Selection & { role: string; provisional?: boolean; models: string[]; reserve: number; prompt: string; tools: string[]; children: string[] };
@@ -48,21 +51,22 @@ export default async function native(pi: ExtensionAPI) {
   const expanded = '@expanded@' === 'true';
   // Fingerprint what a session may do, not the build: an upgrade that leaves permissions
   // alone resumes by itself. Raise the number if the *meaning* of this input changes.
-  let policy = '', online = ''; // Online: for the roles that can use the web.
+  let policy = '', online = '', leading = ''; // Online: for the roles that can use the web. Leading: for the Lead.
   try {
-    let rules = readFileSync(join(getAgentDir(), 'extensions/pi-permission-system/config.json'), 'utf8');
-    const digest = (...extra: string[]) => createHash('sha256').update(JSON.stringify(
-      [2, '@grants@', panes, expanded, reviewClaude, rules, ...extra])).digest('hex');
-    if (web) {
-      online = digest(web.provider);
-      // Other roles cannot call these tools, so the option changes nothing for their sessions.
+    const rules = readFileSync(join(getAgentDir(), 'extensions/pi-permission-system/config.json'), 'utf8');
+    // Leave out tools the role cannot call, so adding them changes nothing for its sessions.
+    const digest = (hidden: string[], ...extra: string[]) => {
       const shared = JSON.parse(rules);
-      for (const name of web.tools) delete shared.permission[name];
-      rules = JSON.stringify(shared);
-    }
-    policy = digest();
+      const names = hidden.filter(name => name in shared.permission);
+      for (const name of names) delete shared.permission[name];
+      return createHash('sha256').update(JSON.stringify([2, '@grants@', panes, expanded, reviewClaude,
+        names.length ? JSON.stringify(shared) : rules, ...extra])).digest('hex');
+    };
+    if (web) online = digest(control, web.provider);
+    leading = digest(web?.tools ?? []);
+    policy = digest([...control, ...web?.tools ?? []]);
   } catch { /* policyRequest blocks every role without it. */ }
-  const policyFor = (role: string) => web?.roles.includes(role) ? online : policy;
+  const policyFor = (role: string) => web?.roles.includes(role) ? online : role === 'orchestrator' ? leading : policy;
   const child = panes && !!process.env.PI_HERDR_AGENTS_SESSION;
   // Credentials are process-scoped, unlike a requested starting model. Remember
   // the rejection, never the credential, across new/switch/tree and recovery.
@@ -70,6 +74,7 @@ export default async function native(pi: ExtensionAPI) {
   let ready = false;
   let active: Role | undefined;
   let blocked = '';
+  const team = panes && !child ? workers(pi, policyFor) : undefined;
   let loaded = false;
   let connected = false;
   let startup: any;
@@ -101,7 +106,7 @@ export default async function native(pi: ExtensionAPI) {
     if (panes && !hosted()) throw Error('Lead requires Herdr');
     const { default: register } = await import('@delegate@');
     const pending: any[] = [];
-    await register({ ...pi, on(event: string, handler: any) {
+    await register({ ...pi, ...team?.api, on(event: string, handler: any) {
       if (event === 'session_start') pending.push(handler);
       // After a switch away, running workers still report back, but nothing shapes the new role's prompt.
       const prompting = event === 'before_agent_start' || event === 'context';
@@ -197,7 +202,7 @@ export default async function native(pi: ExtensionAPI) {
       // A Lead outside Herdr keeps its session and its own tools, without workers.
       const solo = spec.role === 'orchestrator' && panes && !hosted();
       if (solo) {
-        spec.tools = spec.tools.filter(name => name !== 'subagent');
+        spec.tools = spec.tools.filter(name => name !== 'subagent' && !control.includes(name));
         spec.children = [];
         spec.prompt += ' Delegation is unavailable in this session because it is not in a Herdr terminal. Do the work yourself.';
       }
@@ -662,14 +667,16 @@ export default async function native(pi: ExtensionAPI) {
     if (!active || !usable(active).includes(event.toolName)) return {block: true, reason: 'Outside managed role'};
     if (event.toolName === 'subagent') {
       const input = event.input as any;
-      const keys = panes ? ['agent', 'name', 'task', 'model', 'thinking'] : ['agent', 'task', 'async'];
+      const keys = !panes ? ['agent', 'task', 'async'] : ['agent', 'name', 'task', ...input.resume === undefined ? ['model', 'thinking'] : ['resume']];
       if (!active.children.includes(input.agent) || !input.task || (panes && !input.name) ||
           Object.keys(input).some(key => !keys.includes(key)))
         return {block: true, reason: 'Use a named worker and only these fields: ' + keys.join(', ')};
       // Resolve both here, so the reviewer, the launcher and the worker all see the same choice.
       // Portable workers take theirs from a static card, which these defaults always match.
       try {
-        const fallback: Selection = policyRequest(ctx, {operation: 'defaults'}).roles[input.agent];
+        const resumed = team && input.resume !== undefined ? team.resumable(ctx, input) : undefined;
+        const fallback: Selection = resumed ? {model: resumed.model, effort: resumed.thinking as Selection['effort']} :
+          policyRequest(ctx, {operation: 'defaults'}).roles[input.agent];
         const model = choices.catalog[input.model] ?? input.model ?? fallback.model;
         const effort = input.thinking ?? fallback.effort;
         if (!Object.values(choices.catalog).includes(model) || !efforts.includes(effort))

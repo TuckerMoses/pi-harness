@@ -124,6 +124,14 @@ in {
     # Core starts workers with a fixed shell path that NixOS does not have.
     substituteInPlace "$out/maestro/surfaces/herdr/herdr-core-surface-provider.ts" \
       --replace-fail '["/bin/bash", ' '["${pkgs.bash}/bin/bash", '
+    # A resumed worker proves its identity like a new one. The launcher sets this only for new ones.
+    substituteInPlace "$out/node_modules/@nubl/maestro/dist/maestro/adapters/pi/launch-resume.js" \
+      --replace-fail '`PI_SUBAGENT_SESSION=''${shellQuote(request.sessionFile)}`,' \
+        '`PI_SUBAGENT_SESSION=''${shellQuote(request.sessionFile)}`, `PI_HERDR_AGENTS_SESSION=''${shellQuote(request.sessionFile)}`,'
+    # Two resumes with one name can start in the same second. Give each its own task and script file.
+    substituteInPlace "$out/node_modules/@nubl/maestro/dist/maestro/adapters/pi/launch-resume.js" \
+      --replace-fail '-''${timestampForFile(false)}.md`' '-''${timestampForFile(false)}-''${id}.md`' \
+      --replace-fail '-resume-''${Date.now()}.sh`' '-resume-''${Date.now()}-''${id}.sh`'
     # Return a worker's report even when it adds a closing line. See keep-report.js.
     adapter="$out/node_modules/@nubl/maestro/dist/maestro/adapters/pi"
     substituteInPlace "$adapter/session.js" \

@@ -20,6 +20,7 @@
     "inspect": ["read", "ls", "grep", "find"],
     "implement": ["edit", "write", "bash"]
   },
+  "workerControls": ["subagents_list", "subagent_interrupt", "subagent_cancel"],
   "packages": {
     "nicobailon": {"roles": ["orchestrator"], "kind": "delegation", "tools": ["subagent", "subagents_enable", "subagent_supervisor", "bg_wait"]},
     "tintinweb": {"roles": ["orchestrator"], "kind": "delegation", "tools": ["Agent", "get_subagent_result", "steer_subagent"]},
