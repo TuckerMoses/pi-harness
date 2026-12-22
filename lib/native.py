@@ -174,7 +174,9 @@ def select(request):
     if request.get('child') and not request.get('restoring') and selection:
         raise ValueError('worker selections are fixed')
     model = model_id(selection.get('model', profile['model']), request.get('fable'))
-    if model.startswith('claude-bridge/') and any(k.startswith(('ANTHROPIC_', 'CLAUDE_')) for k in os.environ):
+    # The bridge's SDK sets its own version in Pi's process on the first Claude request.
+    if model.startswith('claude-bridge/') and any(
+            k.startswith(('ANTHROPIC_', 'CLAUDE_')) and k != 'CLAUDE_AGENT_SDK_VERSION' for k in os.environ):
         raise ValueError('remove Claude provider environment overrides')
     profile['model'] = model
     profile['effort'] = selection.get('effort', profile['effort'])

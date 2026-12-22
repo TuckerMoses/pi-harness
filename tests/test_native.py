@@ -524,7 +524,8 @@ globalThis.fetch = (url, init) => {{
             receipt.unlink(missing_ok=True)
             proc = subprocess.run([RUNTIME['pi'], '--mode', 'json', '--session', path, *options, '--', 'continue'],
                                   env=dict(HOME=str(self.home), TMPDIR=str(self.home), PATH=os.environ['PATH'],
-                                           PI_OFFLINE='1'), cwd=self.work, capture_output=True,
+                                           PI_OFFLINE='1', CLAUDE_AGENT_SDK_VERSION='0.3.321'),
+                                  cwd=self.work, capture_output=True,
                                   stdin=subprocess.DEVNULL, timeout=30)
             self.assertEqual(len(self.s.requests), 1)  # never silently substitute OpenAI
             if fail:

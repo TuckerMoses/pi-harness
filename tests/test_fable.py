@@ -187,6 +187,7 @@ if native:
         sys.exit()
     args=[part for arg in args for part in (arg.split('=',1) if arg.startswith('--') else [arg])]
     assert os.environ['CLAUDE_CODE_MAX_RETRIES']=='0' and not os.getenv('ANTHROPIC_API_KEY')
+    assert 'CLAUDE_CODE_SKIP_PROMPT_HISTORY' not in os.environ  # the bridge needs the transcript
     assert '--no-chrome' in args and '--disable-slash-commands' in args and '--strict-mcp-config' in args
     assert args[args.index('--model')+1] in ('claude-fable-5-2','claude-opus-5-6','claude-sonnet-5-6')
     Path.home().joinpath('fixture-model').write_text(args[args.index('--model')+1])
