@@ -26,6 +26,8 @@ def launch(args):
     if model.endswith('-5-6') and tuple(map(int, version.split('.'))) < (2, 1, 354):
         raise ValueError('Claude Code 2.1.354 or later required')
     env = environment()
+    # The bridge forks and resumes from this child's transcript after an interrupt.
+    del env['CLAUDE_CODE_SKIP_PROMPT_HISTORY']
     for key in ('CLAUDE_CODE_ELEGANT_MEADOW', 'CLAUDE_CODE_RESUME_INTERRUPTED_TURN_MAX_AGE_MS',
                 'CLAUDE_CODE_SILENT_TURN_REMINDER', 'CLAUDE_CODE_TOTAL_TOKENS_REMINDER',
                 'CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH'):
