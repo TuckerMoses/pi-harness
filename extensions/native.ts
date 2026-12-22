@@ -729,6 +729,15 @@ export default async function native(pi: ExtensionAPI) {
     if (context.recovery) (await import(context.recovery)).default(pi);
     if (context.memory && direct()) (await import(context.memory)).default(pi);
   }
+  const sandbox = '@sandbox@';
+  if (sandbox) {
+    // Replaces the built-in bash, here and in workers. Without it, no role starts.
+    try { (await import(sandbox)).default(pi); }
+    catch {
+      pi.on('session_start', (_, ctx) => stop(ctx, 'Sandbox unavailable. Repair the installation or disable native.sandbox.'));
+      return;
+    }
+  }
   if (context.capture) (await import(context.capture)).default(pi);
   if (!child && context.todo) await (await import(context.todo)).default(pi);
   ready = true;

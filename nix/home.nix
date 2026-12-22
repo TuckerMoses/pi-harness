@@ -21,6 +21,8 @@ let
   native = import ./native.nix {
     inherit pkgs extensions panes capture recovery todo memory autoMode expandedRoles web;
     inherit (cfg.native) router;
+    # Not part of the policy: it limits what an approved command reaches, not what is approved.
+    sandbox = if cfg.native.sandbox.enable then cfg.native.sandbox else null;
     runtime = bench.nativeRuntime;
     bridge = if claudeEnabled then runtime.bridge else null;
     inherit reviewClaude;
@@ -44,6 +46,13 @@ let
       "subagent_interrupt" "subagent_cancel" "subagent_resume" "subagents_list" "subagents_write_task_models"
       "worktree_list" "worktree_remove"
     ];
+  };
+  path = lib.types.strMatching "(~/|/).+";
+  program = lib.types.strMatching "[^[:space:]]+";
+  strings = type: example: description: lib.mkOption {
+    type = lib.types.listOf type;
+    default = [];
+    inherit example description;
   };
   extensionDir = ".pi/agent/extensions/";
   installed = packages.names != [];
@@ -84,6 +93,13 @@ in {
     };
     native.memory = lib.mkEnableOption "long-term notes that the agent keeps itself, for you and for each project";
     native.autoMode = lib.mkEnableOption "pi-automode review of shell and delegation asks via OpenAI subscription Luna";
+    native.sandbox = {
+      enable = lib.mkEnableOption "bubblewrap around agent shell commands, in direct sessions and Herdr workers (requires autoMode)";
+      writable = strings path [ "~/build" ] "Directories agent commands may write, besides the working directory, its Git data and /tmp.";
+      hidden = strings path [ "~/.config/rclone" ] "Files and directories to hide, besides the built-in list of logins and saved conversations.";
+      login = strings program [ "~/scripts/publish.sh" ] "Commands that may use the GitHub login, besides gh and git push, fetch, pull and clone.";
+      outside = strings program [ "home-manager" ] "Commands that run outside the sandbox, after review, when they are the whole command.";
+    };
     native.expandedRoles = lib.mkEnableOption "writable General and reviewed shell checks for specialists and Herdr workers (requires autoMode)";
     native.router = lib.mkOption {
       type = lib.types.enum [ "local" "gemini" "openai" ];
@@ -166,6 +182,9 @@ in {
     } {
       assertion = !expandedRoles || autoMode;
       message = "Expanded roles require native.autoMode for shell review.";
+    } {
+      assertion = !cfg.native.sandbox.enable || autoMode;
+      message = "The sandbox requires native.autoMode, which reviews the commands that may use a login or run outside.";
     } {
       assertion = !(cfg.tidy && cfg.foldReads);
       message = "Use either tidy or foldReads, not both.";

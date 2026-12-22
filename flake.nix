@@ -35,6 +35,10 @@
       workerProject = import ./nix/policy.nix (worker // { inherit pkgs extensions; });
       workerRuntime = import ./nix/runtime.nix (runtime // { project = workerProject; panes = true; });
       workerNative = import ./nix/native.nix (worker // { inherit pkgs extensions; runtime = workerRuntime.nativeRuntime; });
+      # The same policy: the sandbox is not part of it.
+      sandboxNative = import ./nix/native.nix (worker // { inherit pkgs extensions; runtime = workerRuntime.nativeRuntime;
+        sandbox = { writable = [ "~/shared" ]; hidden = [ "~/.private" ]; login = [ "~/bin/commit.sh" ]; outside = [ "outside-fixture" ]; };
+      });
       tasksProject = import ./nix/policy.nix { inherit pkgs extensions; todo = true; };
       tasksRuntime = import ./nix/runtime.nix (runtime // { project = tasksProject; });
       nativeTasks = import ./nix/native.nix { inherit pkgs extensions; todo = true; runtime = tasksRuntime.nativeRuntime; };
@@ -75,6 +79,7 @@
         export TEST_TASKS=${nativeTasks} TEST_TASKS_PROJECT=${tasksProject}
         export TEST_WORKER=${workerNative} TEST_WORKER_PROJECT=${workerProject}
         export TEST_MEMORY=${nativeMemory} TEST_MEMORY_PROJECT=${memoryProject}
+        export TEST_SANDBOX=${sandboxNative}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.pi-btw}
         export TEST_PI_PKG=${fixturePackages.command}/bin/pi-pkg TEST_PI_PACKAGES=${fixturePackages.tree}
         export TEST_PI_BUILDER=${./nix/pi-packages.mjs} TEST_PI_ROOT=${pi} TEST_NODE=${pkgs.nodejs_24}/bin/node
