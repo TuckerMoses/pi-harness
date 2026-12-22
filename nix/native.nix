@@ -1,4 +1,4 @@
-{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, todo ? false, bridge ? null, bench ? null, reviewClaude ? false, router ? "local", web ? null }:
+{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, todo ? false, memory ? false, bridge ? null, bench ? null, reviewClaude ? false, router ? "local", web ? null }:
 assert !expandedRoles || autoMode;
 let
   # Only ship the policy library, not the benchmark runner or task fixtures.
@@ -10,7 +10,8 @@ let
   };
   context = pkgs.lib.optionalAttrs recovery { recovery = ../extensions/recovery.ts; }
     // pkgs.lib.optionalAttrs capture { capture = ../extensions/capture.ts; }
-    // pkgs.lib.optionalAttrs todo { todo = "${extensions.todo}/index.ts"; };
+    // pkgs.lib.optionalAttrs todo { todo = "${extensions.todo}/index.ts"; }
+    // pkgs.lib.optionalAttrs memory { memory = ../extensions/memory.ts; };
   # The edit counter, with the registry that names its models and holds their notes.
   edits = pkgs.lib.fileset.toSource {
     root = ../.;

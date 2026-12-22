@@ -9,7 +9,7 @@ import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { estimateTokens, getAgentDir, parseArgs, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import permissions from '@permissions@';
 import edits, { editTotals } from '@edits@/extensions/edits.ts';
-const context: {capture?: string; recovery?: string; todo?: string} = JSON.parse('@context@');
+const context: {capture?: string; recovery?: string; todo?: string; memory?: string} = JSON.parse('@context@');
 
 const tag = 'pi-harness:role/v1';
 const choiceTag = 'pi-harness:selection/v1';
@@ -213,6 +213,7 @@ export default async function native(pi: ExtensionAPI) {
       if (context.capture && spec.tools.includes('bash') &&
           (!child || pi.getAllTools().some(t => t.name === 'output_page'))) spec.tools.push('output_page');
       if (!child && context.todo) spec.tools.push('todo');
+      if (!child && context.memory && direct()) spec.tools.push('memory');
       if (spec.role === 'orchestrator' && !solo) await delegation(ctx);
       if (web?.roles.includes(spec.role) && !connected) {
         await (await import('@web@')).default(pi);
@@ -719,6 +720,7 @@ export default async function native(pi: ExtensionAPI) {
       } catch { engine = 'unavailable'; } // Explicit roles still work.
     }
     if (context.recovery) (await import(context.recovery)).default(pi);
+    if (context.memory && direct()) (await import(context.memory)).default(pi);
   }
   if (context.capture) (await import(context.capture)).default(pi);
   if (!child && context.todo) await (await import(context.todo)).default(pi);

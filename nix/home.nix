@@ -11,15 +11,15 @@ let
   references = lib.mapAttrs (_: document) cfg.team.references;
   frontendDesign = if cfg.project.frontendDesign == null then null else document cfg.project.frontendDesign;
   panes = cfg.native.backend == "herdr";
-  inherit (cfg.native) capture recovery todo autoMode expandedRoles;
+  inherit (cfg.native) capture recovery todo memory autoMode expandedRoles;
   web = if cfg.native.web == null then null else import ./web.nix { inherit pkgs extensions; provider = cfg.native.web; };
-  project = import ./policy.nix { inherit pkgs extensions references frontendDesign panes capture recovery todo autoMode expandedRoles web; };
+  project = import ./policy.nix { inherit pkgs extensions references frontendDesign panes capture recovery todo memory autoMode expandedRoles web; };
   inherit (cfg.native) modelPreset reviewClaude;
   claudeEnabled = cfg.native.fable || modelPreset == "claude" || cfg.native.claude;
   bench = import ./runtime.nix (runtime // { inherit project frontendDesign panes modelPreset claudeEnabled; }
     // lib.optionalAttrs cfg.browser.enable { inherit preview; });
   native = import ./native.nix {
-    inherit pkgs extensions panes capture recovery todo autoMode expandedRoles web;
+    inherit pkgs extensions panes capture recovery todo memory autoMode expandedRoles web;
     inherit (cfg.native) router;
     runtime = bench.nativeRuntime;
     bridge = if claudeEnabled then runtime.bridge else null;
@@ -38,7 +38,8 @@ let
     # Every tool the harness and its delegation packages register, whether or not it is on now:
     # roles, workers and permission rules know these by name only.
     reserved = lib.optionals cfg.native.enable [
-      "web_search" "fetch_content" "recall" "output_page" "todo" "bg_wait" "caller_ping" "caller_notify" "contact_supervisor"
+      "web_search" "fetch_content" "recall" "output_page" "todo" "memory"
+      "bg_wait" "caller_ping" "caller_notify" "contact_supervisor"
       "subagent" "subagent_done" "subagent_launch" "subagent_supervisor" "subagent_send" "subagent_stop"
       "subagent_interrupt" "subagent_cancel" "subagent_resume" "subagents_list" "subagents_write_task_models"
       "worktree_list" "worktree_remove"
@@ -81,6 +82,7 @@ in {
       example = "exa";
       description = "Search provider that receives the Researcher's web queries. Also lets that role read public pages. Null keeps it local.";
     };
+    native.memory = lib.mkEnableOption "long-term notes that the agent keeps itself, for you and for each project";
     native.autoMode = lib.mkEnableOption "pi-automode review of shell and delegation asks via OpenAI subscription Luna";
     native.expandedRoles = lib.mkEnableOption "writable General and reviewed shell checks for specialists and Herdr workers (requires autoMode)";
     native.router = lib.mkOption {
@@ -153,8 +155,8 @@ in {
         notify < review && review < pause && pause < ceiling);
       message = "Pi usage thresholds require notify < review < pause < ceiling.";
     } {
-      assertion = !(capture || recovery || todo || autoMode || claudeEnabled || web != null || cfg.native.router != "local") || cfg.native.enable;
-      message = "Capture, recovery, todo, auto mode, web, Fable and Decisions require native roles.";
+      assertion = !(capture || recovery || todo || memory || autoMode || claudeEnabled || web != null || cfg.native.router != "local") || cfg.native.enable;
+      message = "Capture, recovery, todo, memory, auto mode, web, Fable and Decisions require native roles.";
     } {
       assertion = modelPreset != "claude" || panes;
       message = "The Claude preset needs Herdr for managed Claude workers.";

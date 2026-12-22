@@ -292,11 +292,14 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
         // Compaction hides the owner's earlier words from the model, not from the reviewer.
         const visible = new Set(projection.entries.filter(e => e.messages.length).map(e => e.sourceEntry.id));
         const hidden = owner.filter(m => !visible.has(m.id)).map(m => ({role: 'user', content: m.text}));
+        // The reviewer reads tool calls as evidence. A note is the agent's own claim, never approval.
+        const messages = projection.messages.map(m => m.role !== 'assistant' ? m :
+          {...m, content: m.content.filter(p => p.type !== 'toolCall' || p.name !== 'memory')});
         const limit = AbortSignal.timeout(100_000);
         const review = {cwd: ctx.cwd, model: ctx.model, modelRegistry: ctx.modelRegistry,
           signal: ctx.signal ? AbortSignal.any([ctx.signal, limit]) : limit,
           sessionManager: {getSessionId: () => id, buildContextEntries: () =>
-            [...hidden, ...projection.messages].map(message => ({type: 'message', message}))}};
+            [...hidden, ...messages].map(message => ({type: 'message', message}))}};
         // Same action envelope as upstream, with separate untrusted evidence.
         // Never prepend assistant prose to User text or to the system prompt.
         const exchanges = owner.filter(m => m.question).map(m => ({assistantQuestion: m.question, userReply: m.text}));

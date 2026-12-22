@@ -1,5 +1,5 @@
 # Native worker definitions and permission files. No separate agent home.
-{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, autoMode ? false, expandedRoles ? false, capture ? false, recovery ? false, todo ? false, web ? null }:
+{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, autoMode ? false, expandedRoles ? false, capture ? false, recovery ? false, todo ? false, memory ? false, web ? null }:
 assert !expandedRoles || autoMode;
 let
   # Only a standalone pane runs the native adapter with the complete tool event.
@@ -133,6 +133,7 @@ let
       // lib.optionalAttrs todo { todo = "allow"; }
       # Only the Researcher has these tools. native.ts leaves them out of other roles' fingerprints.
       // lib.optionalAttrs (web != null) (lib.genAttrs online.tools (_: "allow"))
+      // lib.optionalAttrs memory { memory = "allow"; }
       // lib.optionalAttrs panes {
       subagent_done = "allow";
       caller_ping = "allow";

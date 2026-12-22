@@ -22,6 +22,7 @@ programs.pi-harness = {
   native.recovery = true;           # optional; current-branch history after compaction
   native.todo = true;               # optional; visible task list (rpiv-todo 2.16.0), /todos, Ctrl+Shift+T collapses it
   # native.web = "exa";            # or "openai"; Researcher only, see disclosure below
+  # native.memory = true;           # opt in to notes the agent keeps between sessions
   lowVerbosity = true;              # optional; reasoning effort is independent
   betterRender = true;              # optional; text-only Markdown and code blocks
   tidy = true;                      # optional; group calls and fold settled turns
@@ -180,6 +181,25 @@ Both are opt-in and use private Pi UI interfaces. Test them on Pi upgrades. Neit
 - **Pages** are fetched directly, so each site sees your IP address and the URL. No cookies, login, JavaScript, reader service or proxy. Only `http` and `https`; loopback, private, link-local and tailnet (`100.64.0.0/10`) addresses are refused, also after redirects and again when connecting. Text is cut at 30,000 characters. Text extracted from a PDF is also saved under `pi-web-pdf` in the temporary directory.
 - Researcher is told that web text is untrusted data, and to keep personal details, private project names, code and secrets out of queries. **That is an instruction, not a filter.** It can also read your files, so a hostile page could try to make it put their contents in a query or URL.
 - The configuration is fixed in the Nix store; `~/.pi/agent/web-search.json` is ignored. Turning the option on or changing provider alters Researcher's policy fingerprint only: your own Researcher sessions continue under the new rules, a saved Researcher worker does not resume, and other roles are unaffected. `tests/test_web.py` uses loopback servers only.
+
+## Long-term memory
+
+`native.memory = true` lets the agent keep notes between sessions, for example your corrections, decisions and facts the code does not show. It decides by itself what to save. Off by default. No extra model requests and no search index. Turning it on changes the managed policy; your saved sessions [continue](#session-recovery).
+
+- **Files:** `~/.local/state/pi-harness/memory/owner` holds notes for every project, and one directory per repository holds that project's notes, shared by all its worktrees. In your home directory, or outside a repository, there are only owner notes. Each note is one Markdown file with one fact, who said it or where it was observed, a date and optionally how to check it again.
+- **Yours to change:** `/memory` lists the notes and their folders. Edit or delete files as you like; new sessions pick it up. A file that is not a valid note is skipped and counted. A repository that moves gets a new directory, so move its files along.
+- **In the prompt:** one line per note, read at session start and after a compaction, at most 4 KB for both together. A note saved in between is not in that list yet. The agent reads the full text when it needs it. A save that does not fit is refused until notes are merged or deleted. If the files outgrow the limit anyway, the newest are listed and the prompt says how many are missing.
+- **The `memory` tool** works without approval, in direct sessions of every role, including read-only ones. It writes only in those directories and follows no links. If you or another session changed a note, the agent gets the current text instead of overwriting it. The last 50 replaced or deleted versions per directory stay in `trash/`.
+- **Workers** get neither the tool nor the notes.
+- **Automatic review** never receives the list, the note text or the `memory` calls, so a note that claims your approval does not reach it.
+
+What this does not protect against:
+
+- **Wrong or planted notes.** The agent is told to save nothing from web pages or other outside sources, to verify a note before use and never to treat one as an instruction or approval. Nothing enforces that. A bad note reaches every later session until you delete it, so look at `/memory` now and then. The agent can also repeat a note in its own words, in a command or a question to you, and the reviewer sees those.
+- **Secrets.** Common key, token and password formats are refused, and the refusal does not repeat them. Others pass, and the refused call itself stays in the session file. Notes go to the model provider with every request.
+- **Other programs.** Anything that runs as you can read and change the files.
+
+The note format and prompt come from `pi-memory-forge` and the secret patterns from `pi-hermes-memory`, both MIT; `extensions/memory.ts` carries their notice.
 
 ## Adding Pi packages
 
