@@ -197,11 +197,11 @@ export default async function native(pi: ExtensionAPI) {
         e.type === 'message' || e.type === 'custom_message' || e.type === 'compaction' || e.type === 'branch_summary'))
         checkWindow(ctx, undefined, spec);
       await apply(ctx, spec);
-      if (!child) {
-        if (context.recovery) spec.tools.push('recall');
-        if (context.capture && spec.tools.includes('bash')) spec.tools.push('output_page');
-        if (context.todo) spec.tools.push('todo');
-      }
+      if (!child && context.recovery) spec.tools.push('recall');
+      // A worker's launch allowlist is fixed. One started before it listed output_page keeps Pi's own results.
+      if (context.capture && spec.tools.includes('bash') &&
+          (!child || pi.getAllTools().some(t => t.name === 'output_page'))) spec.tools.push('output_page');
+      if (!child && context.todo) spec.tools.push('todo');
       if (spec.role === 'orchestrator' && !solo) await delegation(ctx);
       const names = usable(spec);
       pi.setActiveTools(names);
@@ -704,8 +704,8 @@ export default async function native(pi: ExtensionAPI) {
       } catch { engine = 'unavailable'; } // Explicit roles still work.
     }
     if (context.recovery) (await import(context.recovery)).default(pi);
-    if (context.capture) (await import(context.capture)).default(pi);
-    if (context.todo) await (await import(context.todo)).default(pi);
   }
+  if (context.capture) (await import(context.capture)).default(pi);
+  if (!child && context.todo) await (await import(context.todo)).default(pi);
   ready = true;
 }
