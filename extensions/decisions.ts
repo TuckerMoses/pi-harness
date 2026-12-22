@@ -16,7 +16,8 @@ const criteria = {
   reviewer: 'Review or audit existing work for defects without fixing them.',
   tester: 'Test behavior or write tests only, without changing production code.',
   engineer: 'Implement or fix software outside the UI, including APIs serving a UI, backend, configuration and refactors. May include tests.',
-  frontend: 'Create or change a frontend, dashboard, website, screen, visual style or client interaction. Includes early UI project ideas.',
+  frontend: 'Implement or fix a frontend, dashboard, website, screen, UI component or client interaction. Includes requests to build a UI from a design.',
+  'frontend-design': 'Design only: visual direction, layout, typography, interaction specification or mockup, not implementing code.',
   orchestrator: 'Coordinate multiple workers or explicitly deliver distinct workstreams together, such as both client and server.',
   clarify: 'No identifiable kind of work at all, or incompatible requests with no primary task. Not for missing implementation details.',
 };
@@ -96,7 +97,11 @@ function decision(result: ClassifierResult, ms: number) {
   if (p[a.choice] !== p[first]) return;
   const runner = a.choice === first ? second : first;
   const pct = (value: number) => (value * 100).toFixed(1) + '%';
-  const defer = a.choice === 'clarify' || a.confidence < 0.8 || p[a.choice] < 0.6;
+  // Multidisciplinary work can split probability across several specialists.
+  // Don't lower the confidence bar when the alternative is unresolved intent.
+  const clearLead = a.confidence >= 0.6 && p[a.choice] - p[runner] >= 0.3 &&
+    runner !== 'clarify' && runner !== 'general';
+  const defer = a.choice === 'clarify' || p[a.choice] < 0.6 || (a.confidence < 0.8 && !clearLead);
   // Only validated labels and numbers. Never record prompt text or raw responses.
   const note = `${a.choice} ${pct(a.confidence)} confidence, next ${runner} ${pct(p[runner])}, ${ms} ms`;
   return {role: defer ? 'general' : a.choice, note};

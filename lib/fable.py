@@ -88,6 +88,11 @@ def stock(binary, profile, name):
 
 
 def bridge(binary, profile, name):
+    from profiles import PROFILES
+    if (profile['model'] not in PROFILES['models'].values() or not profile['model'].startswith('claude-bridge/')
+            or profile['effort'] not in ('low', 'medium', 'high', 'xhigh') or profile['packages']):
+        raise ValueError('invalid guarded one-shot selection')
+    model = profile['model'].split('/')[1]
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         agent, work, scratch = (root / s for s in ('agent', 'work', 'cc'))
@@ -96,10 +101,10 @@ def bridge(binary, profile, name):
         guard = root / 'claude'
         guard.write_text(f'#!{sys.executable} -I\n' + Path(cc_guard.__file__).read_text())
         guard.chmod(0o700)
-        (root / 'launch.json').write_text(json.dumps([str(binary), environment()]))
+        (root / 'launch.json').write_text(json.dumps([str(binary), environment(), model, profile['effort']]))
         (agent / 'claude-bridge.json').write_text(json.dumps({'provider': {
             'pathToClaudeCodeExecutable': str(guard), 'strictMcpConfig': True, 'autoMemoryEnabled': False,
-            'forceTwoHundredK': [MODEL], 'longContextExtraUsage': False}}))
+            'forceTwoHundredK': [model], 'longContextExtraUsage': False}}))
         # Pi and the extension see only scratch storage. Only the guarded CLI uses its normal account.
         env = dict(bench.clean_env(), HOME=tmp, PI_CODING_AGENT_DIR=str(agent), CLAUDE_CONFIG_DIR=str(scratch))
         cmd = bench.one_shot_command(profile, work, task.prompt(name))

@@ -5,27 +5,29 @@ Nix-managed roles and reproducible evaluations for Pi 1.10.0 on x86_64 Linux. **
 ```sh
 # After the native setup, in a trusted working tree:
 pi                               # choose the role locally from the first request
-pi 'Review the parser change'    # Reviewer, read only
+pi 'Review the parser change'    # Reviewer, inspection by default
 pi --role engineer               # work directly
 pi --role tester --model astra --thinking high
 pi --role lead                   # coordinate supervised workers
 pi --session /path/to/file.jsonl
 ```
 
-Assigned roles stay fixed. With Decisions enabled, unclear or general requests stay read-only and provisional until a specialist is identified or you pin `/role ROLE`. After a policy change, [recover the same role](NATIVE.md#session-recovery) in place. Optional [automatic approvals](NATIVE.md#optional-automatic-approvals) use subscription Luna for shell and worker requests. [Rich Markdown, turn or read folding](NATIVE.md#terminal-rendering-and-folding) and [contextual `/btw` threads](NATIVE.md#side-questions) work in ordinary Pi.
+Assigned roles stay fixed. With Decisions enabled, unclear or general requests stay provisional until a specialist is identified or you pin `/role ROLE`. General is read-only by default. [Expanded roles](NATIVE.md#expanded-roles) opt into writable General and approval-gated shell checks for specialists and Herdr workers. After a policy change, [recover the same role](NATIVE.md#session-recovery) in place. Optional [automatic approvals](NATIVE.md#optional-automatic-approvals) use subscription Luna for shell and worker requests. [Rich Markdown, turn or read folding](NATIVE.md#terminal-rendering-and-folding) and [contextual `/btw` threads](NATIVE.md#side-questions) work in ordinary Pi.
+
+Use [the Claude or OpenAI preset](NATIVE.md#permanent-role-defaults), `/role model list` and `/role model engineer sonnet medium` to manage defaults. The matching foreground role switches on confirmation; new Herdr workers pick up the change. `/role benchmark` confirms a [fixed 12-case screen](benchmarks/README.md#role-benchmark) and `/role benchmark results` shows the report location.
 
 Between turns use `/model` and `/thinking` to change the current session without changing defaults. Use Enter to select; Ctrl+S explicitly saves a Pi default. See [native setup and limitations](NATIVE.md), [role map and workflow](PROJECT.md) and [project memory](MEMORY.md). Shell and file access are real, not sandboxed.
 
 ## Optional evaluation tool
 
-`pi-bench` runs bounded evaluations, checks and reports, not interactive Pi sessions. It is **not required or installed by native roles**. Run the flake directly, install `packages.x86_64-linux.pi-bench` independently, or set `programs.pi-harness.enable = true` and `programs.pi-harness.bench.enable = true` in Home Manager. `browser.enable` instead includes the browser-enabled variant. Neither requires native roles. Builds and checks never request live inference.
+`pi-bench` runs bounded evaluations, checks and reports, not interactive Pi sessions. The Claude preset references it privately for `/role benchmark`; adding the CLI to PATH is optional. Run the flake directly, install `packages.x86_64-linux.pi-bench` independently, or set `programs.pi-harness.enable = true` and `programs.pi-harness.bench.enable = true` in Home Manager. `browser.enable` instead includes the browser-enabled variant. Neither requires native roles. Builds and checks never request live inference.
 
 ```sh
 nix flake check
 nix run .#pi-bench -- check           # scripted controls; needs unprivileged user namespaces
 nix run .#pi-bench-browser -- check browser
 nix build .#pi-bench
-./result/bin/pi-bench map             # managed role defaults
+./result/bin/pi-bench map             # base project profiles; see /role model list for live defaults
 ./result/bin/pi-bench roles           # benchmark role defaults
 ```
 
@@ -41,9 +43,11 @@ pi-bench summary
 pi-bench report
 ```
 
-Comparisons preview one changed axis at a time. Tool packages without a live adapter are plan-only. `--execute 1` authorizes at most one new trial, **not** necessarily one provider request. An identical batch resumes from the private SQLite ledger at `$XDG_STATE_HOME/pi-harness/trials.sqlite` (default `~/.local/state/pi-harness/trials.sqlite`). Changes to the build, inputs or profile can create new trial identities. Results and submitted code stay local. `pi-bench crosscheck TESTER_ID ENGINEER_ID` revalidates compatible saved submissions without inference.
+Comparisons preview one changed axis at a time. `profiles[].tools` describes the profile, not the live tool surface. Check `adapter`: one-shot trials have no model tools, and a null adapter means plan-only. `blocked_models` lists unsupported provider routes, not current ledger pauses. `--execute 1` authorizes at most one new trial, **not** necessarily one provider request. An identical batch resumes from the private SQLite ledger at `$XDG_STATE_HOME/pi-harness/trials.sqlite` (default `~/.local/state/pi-harness/trials.sqlite`). Changes to the build, inputs or profile can create new trial identities. Results and submitted code stay local. `pi-bench crosscheck TESTER_ID ENGINEER_ID` revalidates compatible saved submissions without inference.
 
-A failed or interrupted request stops new trials on that provider (only that model for a confirmed unsupported-model error). Review the failure and account usage before `pi-bench acknowledge ID`; this marks a claim reviewed without retrying, erasing history or resetting limits. A blocked comparator stops a batch before baseline inference. No generic API key fallback. Never infer subscription balance from token counts.
+A failed or interrupted request stops new trials on that provider (only that model for a confirmed unsupported-model error). Review the failure and account usage before `pi-bench acknowledge ID`; this marks a claim reviewed without retrying, erasing history or resetting limits. A blocked pending comparator stops a batch before baseline inference, even if it falls outside the current execution budget. Saved submissions can still be graded offline during a provider pause. No generic API key fallback.
+
+`summary` pools tasks and revisions by role, model, effort, packages and protocol. Use `report` for task-level comparisons. An interrupted trial can have reported tokens without a usable answer; missing usage is not zero. Never infer subscription balance from token counts.
 
 ## Independent evaluations
 

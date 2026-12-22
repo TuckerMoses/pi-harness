@@ -18,22 +18,25 @@ pi --role front 'Build the import error table with a keyboard path'
 
 ## Why these roles
 
-The [calibrations](benchmarks/README.md) are small, not independent holdouts. Workers have `read`, `ls`, `find`, `grep`; only Engineer, Frontend and Tester also have `edit`, `write`. Workers have **no shell or delegation**. Direct writers and the coordinator can request shell execution. Only the coordinator loads a [delegation backend](NATIVE.md#choosing-the-delegation-backend).
+The [calibrations](benchmarks/README.md) are small, not independent holdouts. Workers have `read`, `ls`, `find`, `grep`; only Engineer, Frontend and Tester also have `edit`, `write`. Workers cannot delegate. Direct writers and the coordinator can request shell execution. With [expanded roles](NATIVE.md#expanded-roles), General can also implement changes, and all direct specialists and Herdr workers can request reviewed shell checks. Portable workers have no shell. Inspection assignments are behavioral constraints, not filesystem isolation. Only the coordinator loads a [delegation backend](NATIVE.md#choosing-the-delegation-backend).
 
-| Role | Default | Why / limit |
+The table describes the OpenAI preset and historical evidence. The [Claude preset and persistent overrides](NATIVE.md#permanent-role-defaults) change selection, not authority. Use `/role model list` for effective defaults.
+
+| Role | OpenAI preset | Why / limit |
 | --- | --- | --- |
 | Coordinator | Astra high | Integration and scope decisions. Only 1/3 historical proposal choices matched. Require human acceptance. |
 | Architect | Astra high | Consequential interface decisions. Only a basic structured-output check. |
-| Frontend | Astra high | Conservative allocation, not a measured advantage. Offline Modern Web Guidance and optional operator guide. |
+| Frontend Designer (`frontend-design`) | Astra high | Layout, visual and interaction specifications. No code edits. |
+| Frontend Architect (`frontend`, `frontend-architect`) | Astra high | Owns code, state and integration. Shares offline Modern Web Guidance and the optional operator guide with Designer. |
 | Engineer | Sol medium | Passed two adapted coding tasks and independent changelog tests. Ponytail used ~49% more tokens without an extra pass. |
 | Tester | Sol medium | Caught five seeded regressions and a subject-only marker error in two Fable implementations. |
 | Reviewer | Sol high | 2/3 exact blind checklist reviews. Advisory findings only. |
 | Scout | Luna low | Two basic qualification passes. Use native grep first for known terms. |
 | General / Researcher | Sol medium | Not separately qualified. Local sources only by default. |
-| Ordinary User / deliberate verifier | Luna low / Sol low | Different jobs. On one Shopping workflow only explicit verification with Sol or Astra caught a silent cart failure. |
+| Frontend User / deliberate verifier | Astra high / Sol low | Different jobs. On one Shopping workflow only explicit verification with Sol or Astra caught a silent cart failure. |
 | UI inspector | Astra high | Separate interaction inspection with accessibility references. Not an accessibility certification. |
 
-Fable matched 3/3 historical proposals standalone and 2/2 completed through Pi, with a separate startup failure. Both coding routes passed upstream but missed the independent regression. Fable remains optional. Promote defaults by reviewing changes to `lib/profiles.json`, not by switching models in a session.
+Fable matched 3/3 historical proposals standalone and 2/2 completed through Pi, with a separate startup failure. Both coding routes passed upstream but missed the independent regression. Fable remains optional. Use `/role model ROLE MODEL EFFORT` for persistent local defaults. A session-only `/model` change does not promote a default.
 
 ## Independent UI review
 

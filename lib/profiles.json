@@ -3,9 +3,15 @@
     "astra": "openai/gpt-6.3-astra",
     "sol": "openai/gpt-6.2-sol",
     "luna": "openai/gpt-6-luna",
+    "opus": "claude-bridge/claude-opus-5-6",
+    "sonnet": "claude-bridge/claude-sonnet-5-6",
     "fable": "claude-bridge/claude-fable-5-2"
   },
-  "aliases": {"front": "frontend", "lead": "orchestrator", "code": "engineer", "review": "reviewer", "research": "researcher"},
+  "claudeDefaults": {
+    "orchestrator": "opus", "architect": "opus", "frontend": "opus",
+    "general": "sonnet", "engineer": "sonnet", "tester": "sonnet", "reviewer": "sonnet", "researcher": "sonnet"
+  },
+  "aliases": {"front": "frontend", "frontend-architect": "frontend", "frontend-designer": "frontend-design", "frontend-user": "user", "lead": "orchestrator", "code": "engineer", "review": "reviewer", "research": "researcher"},
   "capabilities": {
     "inspect": ["read", "ls", "grep", "find"],
     "implement": ["edit", "write", "bash"]
@@ -16,9 +22,9 @@
     "web": {"roles": ["researcher"], "kind": "lab", "tools": ["web_search"]},
     "context": {"roles": ["scout", "engineer", "researcher", "tester"], "kind": "lab", "tools": ["ctx_index", "ctx_search"]},
     "billion": {"roles": ["orchestrator", "general", "architect", "engineer", "frontend"], "kind": "lab"},
-    "permissions": {"roles": ["general", "orchestrator", "scout", "architect", "engineer", "frontend", "reviewer", "tester", "researcher"], "kind": "extension"},
+    "permissions": {"roles": ["general", "orchestrator", "scout", "architect", "engineer", "frontend", "frontend-design", "reviewer", "tester", "researcher"], "kind": "extension"},
     "lsp": {"roles": ["engineer", "scout", "tester", "reviewer", "architect", "frontend"], "kind": "extension", "tools": ["lsp_diagnostics", "lsp_hover", "lsp_definition", "lsp_references", "lsp_symbols"]},
-    "guidance": {"roles": ["frontend"], "kind": "skill"},
+    "guidance": {"roles": ["frontend", "frontend-design"], "kind": "skill"},
     "ponytail": {"roles": ["engineer", "reviewer"], "kind": "prompt"},
     "codemode": {"roles": ["scout", "architect", "engineer", "tester", "researcher"], "kind": "builtin", "tools": ["codemode"]}
   },
@@ -28,13 +34,14 @@
     "scout": ["permissions"],
     "general": ["permissions"],
     "frontend": ["permissions", "guidance"],
+    "frontend-design": ["permissions", "guidance"],
     "engineer": ["permissions"],
     "tester": ["permissions"],
     "reviewer": ["permissions"],
     "researcher": ["permissions"]
   },
   "observers": {
-    "observe": {"model": "luna", "effort": "low"},
+    "observe": {"model": "astra", "effort": "high"},
     "verify": {"model": "sol", "effort": "low", "instruction": "Before reporting success for a state-changing action, independently inspect the resulting state. A notification about your action is not independent evidence. If you cannot verify, report unclear."},
     "inspect-ui": {"model": "astra", "effort": "high"}
   },
@@ -45,16 +52,20 @@
     },
     "orchestrator": {
       "model": "astra", "effort": "high", "capabilities": ["inspect"],
-      "children": ["architect", "scout", "engineer", "frontend", "tester", "reviewer", "researcher"],
+      "children": ["architect", "scout", "engineer", "frontend-design", "frontend", "tester", "reviewer", "researcher"],
       "prompt": "Own scope, budget, dependencies and integration. Delegate only independent, bounded assignments when delegation tools are available. Give each worker a write scope, completion check and stop condition. Never invent a worker result. Report evidence and unresolved decisions."
     },
     "architect": {
       "model": "astra", "effort": "high", "capabilities": ["inspect"],
       "prompt": "Identify nonnegotiable constraints, compare alternatives and recommend a design with interfaces, failure modes and a verification plan. Do not implement it."
     },
+    "frontend-design": {
+      "model": "astra", "effort": "high", "capabilities": ["inspect"],
+      "prompt": "As Frontend Designer, specify the visual hierarchy, layout, typography, interactions, responsive states and accessibility. Give Frontend Architect an actionable design brief. Do not implement or edit files."
+    },
     "frontend": {
       "model": "astra", "effort": "high", "capabilities": ["inspect", "implement"], "children": ["user"],
-      "prompt": "Implement the interface against the workflow. Check mobile, desktop, keyboard, error and empty states. Request fresh independent usability review only on a reviewable revision. Do not suggest the correct clicks. Never claim browser verification without evidence."
+      "prompt": "As Frontend Architect, own the component code, state, integration and implementation of the design brief. Implement the interface against the workflow. Check mobile, desktop, keyboard, error and empty states. Request fresh independent usability review only on a reviewable revision. Do not suggest the correct clicks. Never claim browser verification without evidence."
     },
     "engineer": {
       "model": "sol", "effort": "medium", "capabilities": ["inspect", "implement"],
@@ -77,7 +88,7 @@
       "prompt": "Locate evidence, trace the relevant paths, and return concise references with gaps. Do not modify the workspace or infer facts from filenames alone."
     },
     "user": {
-      "model": "luna", "effort": "low", "capabilities": [],
+      "model": "astra", "effort": "high", "capabilities": [],
       "prompt": "Attempt the goal using only visible controls. Report the outcome, points of confusion and observed evidence. Do not invent success or look for implementation hints."
     }
   }

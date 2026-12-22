@@ -28,6 +28,11 @@ def parser():
         commands.add_parser(name)
     for name in ('limits', 'check'):
         commands.add_parser(name).add_argument('request', nargs='*')
+    suite = commands.add_parser('role-suite', help='preview the fixed /role benchmark suite')
+    suite.add_argument('--again', action='store_true')
+    suite.add_argument('--execute', metavar='PLAN_DIGEST')
+    suite.add_argument('--confirm-no-overage', action='store_true')
+    suite.add_argument('--results', action='store_true')
     commands.add_parser('acknowledge').add_argument('trial')
     cross = commands.add_parser('crosscheck')
     cross.add_argument('tester')
@@ -142,6 +147,9 @@ def cli():
     args = parser().parse_args()
     if args.entry in PROFILES['observers']:
         viewport.launch(args)
+    elif args.entry == 'role-suite':
+        import role_suite
+        print(json.dumps(role_suite.run(args)))
     elif args.entry == 'compare':
         compare(args)
     elif args.entry == 'check':

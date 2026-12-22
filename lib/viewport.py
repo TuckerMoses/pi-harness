@@ -25,6 +25,11 @@ report unavailable actions or missing evidence honestly. Seven actions maximum, 
 def observer(mode):
     spec = PROFILES['observers'][mode]
     role = 'frontend' if mode == 'inspect-ui' else 'user'
+    if mode == 'observe':
+        # A standalone browser build has no Herdr/Claude backend. Validate
+        # only the isolated observer's own override, never a project role.
+        from native import read_overrides, role_default
+        spec = role_default('user', read_overrides().get('user', spec), False, False)
     p = dict(resolve(role, spec['model'], effort=spec['effort']), tools=[], children=[])
     if role == 'frontend':
         p['prompt'] = 'Inspect the interface for interaction and accessibility issues. Do not implement changes.'

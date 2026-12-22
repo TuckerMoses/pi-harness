@@ -17,6 +17,100 @@ from profiles import RUNTIME
 
 
 class Fold(unittest.TestCase):
+    def test_role_commands(self):
+        self.role_commands(repair=False)
+
+    def test_role_repair(self):
+        self.role_commands(repair=True)
+
+    def role_commands(self, repair):
+        from unittest.mock import patch
+        from test_fable import fixture_cli
+        fixture = test_native.Native('test_native_fable')
+        self.addCleanup(fixture.doCleanups)
+        with patch.dict(os.environ, TEST_FABLE_NATIVE=os.environ['TEST_MIXED']):
+            fixture.setUp()
+        fixture_cli(fixture.home / '.local/bin/claude', native=True)
+        runtime = fixture.home / 'runtime.json'
+        runtime.write_text(json.dumps(dict(json.loads(runtime.read_text()), modelPreset='claude', panes=True,
+                                          claudeEnabled=True)))
+        settings = fixture.agent / 'settings.json'
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), defaultProvider='openai',
+                                            defaultModel='gpt-6-luna', lastChangelogVersion='1.10.0')))
+        original = settings.read_text()
+        path = fixture.agent / 'role-models.json'
+        if repair:
+            stale = {name: {'model': 'claude-bridge/removed', 'effort': 'medium'} for name in ['engineer', 'tester']}
+            stale['reviewer'] = {'model': 'openai/gpt-6.2-sol', 'effort': 'high'}
+            path.write_text(json.dumps(stale))
+            path.chmod(0o600)
+        env = dict(HOME=str(fixture.home), TMPDIR=str(fixture.home), PATH=RUNTIME['tools'], SHELL=RUNTIME['shell'],
+                   TERM='xterm-256color', LANG='C.UTF-8', PI_OFFLINE='1')
+        screen = pyte.Screen(122, 54)
+        stream = pyte.ByteStream(screen)
+        fd, slave = pty.openpty()
+        self.addCleanup(os.close, fd)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 54, 122, 0, 0))
+        proc = subprocess.Popen([RUNTIME['pi'], '--role', 'engineer'], cwd=fixture.work, env=env,
+                                start_new_session=True, stdin=slave, stdout=slave, stderr=slave)
+        os.close(slave)
+
+        def expect(text, send=b''):
+            if send:
+                os.write(fd, send)
+            deadline = time.monotonic() + 10
+            while text not in '\n'.join(screen.display):
+                if time.monotonic() > deadline or proc.poll() is not None:
+                    self.fail(f'Expected {text}: ' + '\n'.join(row.rstrip() for row in screen.display))
+                if select.select([fd], [], [], .1)[0]:
+                    data = os.read(fd, 65536)
+                    if b'\033[?u' in data:
+                        os.write(fd, b'\033[?0u')
+                    stream.feed(data)
+        try:
+            if repair:
+                expect('Run /role model reset engineer')
+                expect('Remove incompatible engineer override?', b'/role model reset engineer\r')
+                os.write(fd, b'\x1b')
+                time.sleep(.25)
+                self.assertEqual(json.loads(path.read_text()), stale)
+                os.write(fd, b'/role model reset engineer\r')
+                time.sleep(.5)
+                expect('Removed engineer override.', b'\r')
+                expect('Run /role model reset tester')
+                expect('Remove incompatible tester override?', b'/role model reset tester\r')
+                expect('Removed tester override.', b'\r')
+                self.assertEqual(json.loads(path.read_text()), {'reviewer': stale['reviewer']})
+                expect('Role blocked', b'do not send this\r')
+                expect('Reloaded keybindings', b'/reload\r')
+                expect('engineer · claude-sonnet-5-6 · medium')
+                self.assertFalse((fixture.home / 'fixture-launch').exists())
+                self.assertFalse(fixture.s.requests)
+                return
+            expect('engineer · claude-sonnet-5-6 · medium')
+            expect('Role defaults (claude', b'/role model list\r')
+            expect('Save engineer', b'/role model engineer opus high\r')
+            expect('engineer · claude-opus-5-6 · high', b'\r')
+            self.assertEqual(json.loads(path.read_text())['engineer']['model'], 'claude-bridge/claude-opus-5-6')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            expect('Save reviewer', b'/role model reviewer sol medium\r')
+            expect('Saved reviewer', b'\r')
+            self.assertIn('engineer · claude-opus-5-6 · high', '\n'.join(screen.display))
+            expect('Run the role benchmark?', b'/role benchmark\r')
+            expect('12 new requests maximum')
+            expect('engineer: claude-bridge/claude-opus-5-6 high')
+            os.write(fd, b'\x1b')
+            time.sleep(.25)
+            expect('Reset engineer', b'/role model reset engineer\r')
+            expect('Saved engineer: claude-bridge/claude-sonnet-5-6', b'\r')
+            self.assertNotIn('engineer', json.loads(path.read_text()))
+            self.assertFalse((fixture.home / 'fixture-launch').exists())
+            self.assertFalse(fixture.s.requests)
+            self.assertEqual(settings.read_text(), original)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=8)
+
     def test_live_expand_and_resume(self):
         self.exercise(tidy=False)
 

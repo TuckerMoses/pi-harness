@@ -2,6 +2,9 @@
 import hashlib
 import json
 import struct
+import zlib
+
+from access import read_regular
 
 
 CASES = {'shopping-v1': 'clean', 'shopping-v2': 'mutant'}
@@ -15,14 +18,31 @@ Return only one JSON object with these four fields:
 "evidence": one short sentence describing what you saw.'''
 
 
+def _valid_frame(png):
+    # Validate a trusted export's chunk framing, not its decompressed pixels.
+    if not png.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' + struct.pack('>II', 1280, 800)):
+        return False
+    offset = 8
+    seen_data = False
+    while offset + 12 <= len(png):
+        size, kind = struct.unpack_from('>I4s', png, offset)
+        end = offset + 8 + size
+        if end + 4 > len(png) or zlib.crc32(png[offset + 4:end]) != struct.unpack_from('>I', png, end)[0]:
+            return False
+        if kind == b'IEND':
+            return seen_data and size == 0 and end + 4 == len(png)
+        if kind == b'IDAT' and size:
+            seen_data = True
+        offset = end + 4
+    return False
+
+
 def read(directory):
     # Verify all arms before spending. Freeze the bytes, not a path that can change between trials.
-    def file(name, limit):
-        path = directory / name
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
-            raise ValueError('missing or invalid replay file: ' + name)
-        return path.read_bytes()
-    records = json.loads(file('reference.json', 16384))
+    try:
+        records = json.loads(read_regular(directory / 'reference.json', 16384))
+    except RecursionError:
+        raise ValueError('invalid Shopping reference') from None
     if not isinstance(records, list) or len(records) != 3:
         raise ValueError('a complete three-arm reference is required')
     captures = {}
@@ -30,15 +50,16 @@ def read(directory):
         ok = arm != 'mutant'
         expected = dict(arm=arm, task=431, tabs=3, correctProductEndpoint=True, expectedForm=True,
                         successMessage=True, persisted=ok, quantity=int(ok))
-        hashes = record.pop('screenshots')
+        hashes = record.pop('screenshots', None) if isinstance(record, dict) else None
+        if not isinstance(hashes, dict) or set(hashes) != {'before', 'confirmation', 'reopened'}:
+            raise ValueError('expected three screenshot digests')
         if json.dumps(record, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise ValueError('inconsistent Shopping control')
         frames = []
         for i, key in enumerate(('before', 'confirmation', 'reopened')):
-            png = file(f'{arm}-{i}.png', 2 << 20)
-            if (not png.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' + struct.pack('>II', 1280, 800))
-                    or hashlib.sha256(png).hexdigest() != hashes[key]):
-                raise ValueError('invalid replay dimensions or digest')
+            png = read_regular(directory / f'{arm}-{i}.png', 2 << 20)
+            if hashlib.sha256(png).hexdigest() != hashes[key] or not _valid_frame(png):
+                raise ValueError('invalid replay PNG or digest')
             frames.append(png)
         captures[arm] = tuple(frames)
     if any(captures['mutant'][2] == captures[arm][2] for arm in ('clean', 'restored')):

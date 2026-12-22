@@ -10,10 +10,10 @@ from uuid import UUID
 MODEL = 'claude-fable-5-2'
 
 
-def guarded(argv):
+def guarded(argv, model=MODEL, effort='high'):
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
-    for key, value in [('input-format', 'stream-json'), ('output-format', 'stream-json'), ('model', MODEL),
-                       ('effort', 'high'), ('tools', ''), ('setting-sources', 'user'),
+    for key, value in [('input-format', 'stream-json'), ('output-format', 'stream-json'), ('model', model),
+                       ('effort', effort), ('tools', ''), ('setting-sources', 'user'),
                        ('permission-mode', 'bypassPermissions'), ('thinking-display', 'summarized')]:
         parser.add_argument('--' + key, choices=[value], required=True)
     for key in ('verbose', 'strict-mcp-config', 'include-partial-messages', 'replay-user-messages'):
@@ -26,7 +26,7 @@ def guarded(argv):
     # Preserve the bridge's new session ID, never resume. Drop settings and bypass permissions.
     return ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
             '--include-partial-messages', '--replay-user-messages', '--thinking-display', 'summarized',
-            '--model', MODEL, '--effort', 'high', '--safe-mode', '--setting-sources', '', '--tools', '',
+            '--model', model, '--effort', effort, '--safe-mode', '--setting-sources', '', '--tools', '',
             '--strict-mcp-config', '--no-chrome', '--session-id', str(fresh), '--no-session-persistence', '--max-turns', '1']
 
 
@@ -41,10 +41,11 @@ def rates(info):
     return data
 
 
-def inspect(event, receipt):
+def inspect(event, receipt, model=None):
+    model = model or MODEL
     kind = event.get('type')
     if kind == 'system' and event.get('subtype') == 'init':
-        if event.get('tools') or event.get('mcp_servers') or event.get('model') != MODEL:
+        if event.get('tools') or event.get('mcp_servers') or event.get('model') != model:
             raise RuntimeError('unexpected Claude tool surface or model')
         receipt['initialized'] = True
     if kind == 'stream_event':
@@ -59,7 +60,7 @@ def inspect(event, receipt):
             receipt['ended_response'] = True
     if kind == 'assistant':
         msg = event['message']
-        if msg.get('model') != MODEL or any(p['type'].endswith('tool_use') for p in msg['content']):
+        if msg.get('model') != model or any(p['type'].endswith('tool_use') for p in msg['content']):
             raise RuntimeError('unexpected Claude assistant model or action')
         receipt['assistant_seen'] = True
     if kind == 'rate_limit_event':
@@ -70,8 +71,8 @@ def inspect(event, receipt):
     if kind == 'result':
         if (not receipt.get('initialized') or receipt.get('completed') or event.get('is_error') is not False
                 or event.get('subtype') != 'success' or event.get('num_turns') != 1
-                or set(event.get('modelUsage', {})) != {MODEL}):
-            raise RuntimeError('expected one successful Fable turn')
+                or set(event.get('modelUsage', {})) != {model}):
+            raise RuntimeError('expected one successful Claude turn')
         tokens = event['usage']
         usage = {dest: tokens.get(src, 0) for dest, src in [('input', 'input_tokens'), ('output', 'output_tokens'),
                  ('cacheRead', 'cache_read_input_tokens'), ('cacheWrite', 'cache_creation_input_tokens')]}
@@ -92,10 +93,10 @@ def checkpoint(base, receipt):
 
 def main():
     base = Path(__file__).parent
-    flags = guarded(sys.argv[1:])
+    binary, env, model, effort = json.loads((base / 'launch.json').read_text())
+    flags = guarded(sys.argv[1:], model, effort)
     # Even a second SDK spawn cannot launch a second Claude process for this trial.
     (base / 'claimed').touch(exist_ok=False)
-    binary, env = json.loads((base / 'launch.json').read_text())
     receipt = {'windows': {}, 'launched': True}
     with subprocess.Popen([binary, *flags], env=env, stdout=subprocess.PIPE) as proc:
         try:
@@ -103,7 +104,7 @@ def main():
             last = 0
             for line in proc.stdout:
                 event = json.loads(line)
-                inspect(event, receipt)
+                inspect(event, receipt, model)
                 now = time.monotonic()
                 if (event['type'] in ('system', 'assistant', 'rate_limit_event', 'result') or now - last >= 1
                         or receipt.get('deltas') == 1

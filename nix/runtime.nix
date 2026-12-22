@@ -1,4 +1,4 @@
-{ pkgs, pi, extensions, bridge, project, herdrSource, preview ? null, frontendDesign ? null }:
+{ pkgs, pi, extensions, bridge, project, herdrSource, panes ? false, modelPreset ? "openai", claudeEnabled ? false, preview ? null, frontendDesign ? null }:
 let
   inherit (pkgs) lib;
   tasks = import ./tasks.nix { inherit pkgs; };
@@ -8,10 +8,7 @@ let
   closure = roots: "${pkgs.closureInfo { rootPaths = roots; }}/store-paths";
   pytest = pkgs.python313.withPackages (p: [ p.pytest ]);
   policy = {
-    inherit project frontendDesign;
-    herdr = pkgs.runCommand "pi-herdr-state.ts" {} ''
-      cp ${herdrSource}/src/integration/assets/pi/herdr-agent-state.ts "$out"
-    '';
+    inherit project frontendDesign modelPreset claudeEnabled panes;
     pi = "${pi}/bin/pi";
     tools = lib.makeBinPath tools;
     extensions.guidance = "${extensions.guidance}/skills/modern-web-guidance/SKILL.md";
@@ -49,7 +46,12 @@ let
 in pkgs.writeShellApplication {
   name = "pi-bench";
   passthru.runtime = cfg;
-  passthru.nativeRuntime = pkgs.writeText "pi-native-runtime.json" (builtins.toJSON policy);
+  # Only the disposable pane check needs the host's Herdr integration asset.
+  passthru.nativeRuntime = pkgs.writeText "pi-native-runtime.json" (builtins.toJSON (policy // lib.optionalAttrs panes {
+    herdr = pkgs.runCommand "pi-herdr-state.ts" {} ''
+      cp ${herdrSource}/src/integration/assets/pi/herdr-agent-state.ts "$out"
+    '';
+  }));
   text = ''
     export PI_HARNESS_RUNTIME=${cfg}
     exec ${pkgs.python3}/bin/python3 -I -B ${../lib}/cli.py "$@"

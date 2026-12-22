@@ -19,9 +19,14 @@
       bench = import ./nix/runtime.nix runtime;
       native = import ./nix/native.nix { inherit pkgs extensions; runtime = bench.nativeRuntime; };
       native-fable = import ./nix/native.nix { inherit pkgs extensions bridge; runtime = bench.nativeRuntime; };
+      mixed = import ./nix/runtime.nix (runtime // { panes = true; claudeEnabled = true; modelPreset = "claude"; });
       autoProject = import ./nix/policy.nix { inherit pkgs extensions; autoMode = true; };
       autoRuntime = import ./nix/runtime.nix (runtime // { project = autoProject; });
       autoNative = import ./nix/native.nix { inherit pkgs extensions; runtime = autoRuntime.nativeRuntime; autoMode = true; };
+      expanded = { autoMode = true; expandedRoles = true; };
+      expandedProject = import ./nix/policy.nix (expanded // { inherit pkgs extensions; });
+      expandedRuntime = import ./nix/runtime.nix (runtime // { project = expandedProject; });
+      expandedNative = import ./nix/native.nix (expanded // { inherit pkgs extensions; runtime = expandedRuntime.nativeRuntime; router = "gemini"; });
       baseline = { capture = true; recovery = true; };
       baselineProject = import ./nix/policy.nix (baseline // { inherit pkgs extensions; });
       baselineRuntime = import ./nix/runtime.nix (runtime // { project = baselineProject; });
@@ -34,7 +39,9 @@
         mkdir -p "$HOME"
         export PI_HARNESS_RUNTIME=${bench.runtime} TEST_BENCH=${bench}/bin/pi-bench TEST_NATIVE=${native} TEST_LOW=${./extensions/low-verbosity.ts}
         export TEST_FABLE_NATIVE=${native-fable}
+        export TEST_MIXED=${import ./nix/native.nix { inherit pkgs extensions bridge; panes = true; runtime = mixed.nativeRuntime; bench = mixed; }}
         export TEST_AUTO=${autoNative} TEST_AUTO_PROJECT=${autoProject}
+        export TEST_EXPANDED=${expandedNative} TEST_EXPANDED_PROJECT=${expandedProject}
         export TEST_DECISIONS=${import ./nix/native.nix { inherit pkgs extensions; runtime = bench.nativeRuntime; router = "gemini"; }}
         export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.pi-btw}
@@ -62,7 +69,7 @@
         pi-bench-browser = import ./nix/runtime.nix (runtime // { inherit preview; });
         native-herdr = let
           paneProject = import ./nix/policy.nix { inherit pkgs extensions; panes = true; };
-          paneRuntime = import ./nix/runtime.nix (runtime // { project = paneProject; });
+          paneRuntime = import ./nix/runtime.nix (runtime // { project = paneProject; panes = true; });
         in import ./nix/native.nix { inherit pkgs extensions; panes = true; runtime = paneRuntime.nativeRuntime; };
         browser-preview-user = preview.user;
         browser-preview-frontend = preview.frontend;

@@ -1,10 +1,12 @@
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import bench
+import cli
 import delegation
 import task
 from profiles import command, resolve, route, subscription, variants
@@ -73,11 +75,79 @@ class TestBench(unittest.TestCase):
     def setUp(self):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        with patch.dict(os.environ, XDG_STATE_HOME=home.name):
-            self.db = bench.ledger()
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=home.name))
+        self.db = bench.ledger()
         self.addCleanup(self.db.close)
         self.profiles = [resolve('code'), resolve('code', packages=['ponytail'])]
         self.queue = list(bench.plan(self.profiles, 2))
+
+    def test_role_suite(self):
+        import role_suite
+        from native import RUNTIME
+        args = cli.parser().parse_args(['role-suite'])
+        calls = []
+
+        def infer(profile, name):
+            calls.append((name, profile['model'], profile['effort']))
+            self.assertFalse(profile['tools'] or profile['children'])
+            return b'PRIVATE_SUBMISSION', {'usage': {'totalTokens': 5}}
+
+        with (patch.dict(RUNTIME, modelPreset='claude', panes=True, claudeEnabled=True),
+              patch('role_suite.subscription'), patch('access.preflight', return_value=('fake', '2.1.354')),
+              patch('bench.infer', side_effect=infer), patch('fable.bridge', side_effect=lambda _, p, n: infer(p, n)),
+              patch('task.controls'), patch('task.compute'), patch('task.grade', return_value=True)):
+            preview = role_suite.run(args)
+            self.assertEqual(preview['requests'], 12)
+            args.execute, args.confirm_no_overage = preview['digest'], True
+            with patch.dict(RUNTIME, modelPreset='openai'), self.assertRaisesRegex(ValueError, 'exact current'):
+                role_suite.run(args)
+            self.assertFalse(calls)
+            self.assertEqual(role_suite.run(args)['requests'], 0)
+            self.assertEqual([name for name, _, _ in calls], list(role_suite.CASES))
+            self.assertEqual(calls[2][1:], ('claude-bridge/claude-sonnet-5-6', 'high'))
+            self.assertEqual(calls[6][1:], ('claude-bridge/claude-sonnet-5-6', 'medium'))
+            self.assertEqual(calls[-1][1:], ('claude-bridge/claude-opus-5-6', 'high'))
+            with self.assertRaisesRegex(ValueError, 'exact current'):
+                role_suite.run(args)
+            args.execute, args.confirm_no_overage = None, False
+            self.assertEqual(role_suite.run(args)['requests'], 0)
+            args.again = True
+            second = role_suite.run(args)
+            self.assertEqual(second['requests'], 12)
+            self.assertNotEqual(second['digest'], preview['digest'])
+            args.execute, args.confirm_no_overage = second['digest'], True
+            with patch('bench.infer', side_effect=RuntimeError('failed')):
+                with self.assertRaisesRegex(RuntimeError, 'failed'):
+                    role_suite.run(args)
+            self.assertEqual(len(calls), 12)
+            self.assertEqual(len(bench.report(self.db)), 13)
+            root = bench.state() / 'benchmarks'
+            self.assertEqual(len(list(root.glob('*.md'))), 3)
+            report = (root / 'latest.md').read_text()
+            self.assertIn('interrupted', report)
+            self.assertNotIn('PRIVATE_SUBMISSION', report)
+            self.assertEqual((root / 'latest.md').stat().st_mode & 0o777, 0o600)
+
+    def test_role_suite_regrades_claude_offline(self):
+        import role_suite
+        import native
+        with (patch.dict(native.RUNTIME, modelPreset='claude', panes=True, claudeEnabled=True),
+              patch('role_suite.subscription') as subscription, patch('access.preflight') as preflight,
+              patch('bench.infer') as infer, patch('fable.bridge') as bridge,
+              patch('task.controls'), patch('task.compute'), patch('task.grade', return_value=True)):
+            rows = role_suite.plan(self.db, native.defaults(True, True), False)
+            with self.db:
+                for i, (key, spec, _, _) in enumerate(rows):
+                    status = 'submitted' if i == 2 else 'pass'
+                    self.db.execute('INSERT INTO trials VALUES (?,?,?,?,?,?)',
+                                    (key, json.dumps(spec), status, 0, '{}', b'saved'))
+            args = cli.parser().parse_args(['role-suite'])
+            preview = role_suite.run(args)
+            self.assertEqual((preview['requests'], preview['submitted']), (0, 1))
+            args.execute, args.confirm_no_overage = preview['digest'], True
+            self.assertIn('12 passed', role_suite.run(args)['summary'])
+            for operation in (subscription, preflight, infer, bridge):
+                operation.assert_not_called()
 
     def test_abba_and_resume(self):
         self.assertEqual([p['profile'] for _,p in self.queue], self.profiles + self.profiles[::-1])
@@ -105,6 +175,58 @@ class TestBench(unittest.TestCase):
                 bench.run_trials(trials, 1)
             infer.assert_not_called()
             controls.assert_not_called()
+
+    def test_compare_checks_pending_comparator_breaker_before_spending(self):
+        profiles = [resolve('code', 'sol'), resolve('code', 'luna')]
+        # Different trial ID, same comparator model; baseline is not itself blocked.
+        prior, spec = list(bench.plan(profiles, 2))[2]
+        self.assertEqual(spec['profile'], profiles[1])
+        with self.db:
+            self.db.execute('INSERT INTO trials VALUES (?,?,?,?,?,NULL)',
+                            (prior, json.dumps(spec), 'interrupted', 0,
+                             json.dumps({'failure': 'unsupported_model'})))
+        args = cli.parser().parse_args(['compare', 'code', '--model', 'sol', '--against', 'luna',
+                                       '--task', task.DEFAULT, '--execute', '1'])
+        with (patch('bench.infer', return_value=(b'fixture', {})) as infer, patch('task.controls'),
+              patch('task.compute', return_value=b'output'), patch('task.grade', return_value=True)):
+            with self.assertRaisesRegex(RuntimeError, prior):
+                cli.compare(args)
+            infer.assert_not_called()
+        self.assertEqual(self.db.execute('SELECT id,status FROM trials').fetchall(), [(prior, 'interrupted')])
+
+    def test_compare_regrades_submitted_answers_during_provider_pause(self):
+        profiles = [resolve('code', 'sol'), resolve('code', 'luna')]
+        saved = list(bench.plan(profiles, 1))
+        with self.db:
+            self.db.execute('INSERT INTO trials VALUES (?,?,?,?,NULL,NULL)',
+                            ('prior', json.dumps(saved[0][1]), 'interrupted', 0))
+            self.db.executemany('INSERT INTO trials VALUES (?,?,?,?,?,?)',
+                                [(key, json.dumps(spec), 'submitted', 0, '{}', b'saved') for key, spec in saved])
+        args = cli.parser().parse_args(['compare', 'code', '--model', 'sol', '--against', 'luna',
+                                       '--task', task.DEFAULT, '--execute', '1'])
+        with (patch('bench.infer') as infer, patch('task.controls'),
+              patch('task.compute', return_value=b'output') as compute, patch('task.grade', return_value=True)):
+            cli.compare(args)
+            infer.assert_not_called()
+            self.assertEqual(compute.call_count, 2)
+        self.assertEqual(dict(self.db.execute('SELECT id,status FROM trials')),
+                         {'prior': 'interrupted', **{key: 'pass' for key, _ in saved}})
+
+    def test_paused_comparison_grades_saved_baseline_before_refusing_new_work(self):
+        profiles = [resolve('code', 'sol'), resolve('code', 'luna')]
+        batch = list(bench.plan(profiles, 1))
+        key, spec = batch[0]
+        prior, other = list(bench.plan(profiles, 2))[2]
+        with self.db:
+            self.db.execute('INSERT INTO trials VALUES (?,?,?,?,?,?)',
+                            (key, json.dumps(spec), 'submitted', 0, '{}', b'saved'))
+            self.db.execute('INSERT INTO trials VALUES (?,?,?,?,?,NULL)',
+                            (prior, json.dumps(other), 'interrupted', 0, '{"failure":"unsupported_model"}'))
+        with (patch('bench.infer') as infer, patch('task.controls'), patch('task.compute', return_value=b'code'),
+              patch('task.grade', return_value=True), self.assertRaisesRegex(RuntimeError, prior)):
+            bench.run_trials(batch, 1)
+        infer.assert_not_called()
+        self.assertEqual(dict(self.db.execute('SELECT id,status FROM trials')), {key: 'pass', prior: 'interrupted'})
 
     def test_provider_pause(self):
         trials = list(bench.plan([resolve('code','fable'), resolve('code')], 1))
@@ -180,6 +302,93 @@ class TestBench(unittest.TestCase):
                 bench.acknowledge(self.db, first[0])
         self.assertEqual(bench.error_category('model not supported by this account'), 'unsupported_model')
         self.assertEqual(bench.error_category('HTTP 429'), 'quota_or_limit')
+
+    def test_transient_and_authentication_errors_are_not_model_specific(self):
+        for message in ('HTTP 503: model temporarily not available', 'HTTP 503: model not found',
+                        'model is not available', 'user does not have access to this model',
+                        '404 model_not_found: account suspended', 'model_not_found: insufficient_permissions',
+                        'model_not_found: not authorized', 'model_not_found', 'unsupported_model: account inactive',
+                        'HTTP 403 Forbidden: authentication required for access to this model'):
+            with self.subTest(message=message):
+                self.assertNotEqual(bench.error_category(message), 'unsupported_model')
+
+    def test_ambiguous_model_access_error_pauses_provider(self):
+        for reason in (b'The model "luna" does not exist or you do not have access to it',
+                       b'not authorized', b'insufficient_permissions', b'account suspended'):
+            with self.subTest(reason=reason):
+                with self.db:
+                    self.db.execute('DELETE FROM trials')
+                self.check_provider_pause(b'404 model_not_found: ' + reason)
+
+    def check_provider_pause(self, message):
+        trials = list(bench.plan([resolve('code', 'luna'), resolve('code', 'sol')], 1))
+        with patch('bench.subscription'), patch('bench.subprocess.run') as process:
+            process.return_value.returncode = 1
+            process.return_value.stderr = message
+            process.return_value.stdout = b''
+            with self.assertRaises(RuntimeError):
+                bench.run(self.db, trials[:1], 1)
+            with self.assertRaisesRegex(RuntimeError, trials[0][0]):
+                bench.run(self.db, trials[1:], 1)
+            process.assert_called_once()
+
+    def test_zero_placeholder_is_not_a_receipt_on_error(self):
+        trial = self.queue[0]
+        provider, model = trial[1]['profile']['model'].split('/')
+        msg = dict(provider=provider, model=model, role='assistant', stopReason='error',
+                   usage=dict.fromkeys(('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'), 0))
+        with patch('bench.subscription'), patch('bench.subprocess.run') as process:
+            process.return_value.returncode = 0
+            process.return_value.stdout = json.dumps(dict(type='message_end', message=msg)).encode()
+            with self.assertRaises(RuntimeError):
+                bench.run(self.db, [trial], 1)
+        self.assertEqual(bench.summary(self.db)['missing_usage'], 1)
+
+    def test_interrupted_usage_without_retaining_response(self):
+        for reason, exit_code in [('length', 0), ('aborted', 0), ('error', 0), ('stop', 1), ('stop', None)]:
+            with self.subTest(reason=reason):
+                self.check_interruption(reason, exit_code)
+
+    def check_interruption(self, reason, exit_code):
+        trial = self.queue[0]
+        with self.db:
+            self.db.execute('DELETE FROM trials')
+        provider, model = trial[1]['profile']['model'].split('/')
+        msg = dict(provider=provider, model=model, role='assistant', stopReason=reason,
+                   usage={'input': 8, 'output': 29, 'totalTokens': 37, 'cacheRead': -1,
+                          'cacheWrite': True, 'notes': 'PRIVATE_ERROR_CANARY'}, errorMessage='PRIVATE_ERROR_CANARY',
+                   content=[{'type': 'text', 'text': 'PRIVATE_RESPONSE_CANARY'}])
+        stream = b'\n'.join(json.dumps(event).encode() for event in [
+            dict(type='message_end', message=msg), dict(type='agent_end', messages=[msg]),
+            dict(type='agent_settled', aborted=reason == 'aborted')])
+        with (patch('bench.subscription'), patch('bench.subprocess.run') as process,
+              patch('task.compute') as compute):
+            process.return_value.returncode = exit_code
+            process.return_value.stderr = b'PRIVATE_ERROR_CANARY'
+            process.return_value.stdout = stream
+            if exit_code is None:
+                process.side_effect = subprocess.TimeoutExpired('fixture', 150, output=stream + b'\n{"type":"agent_end",')
+            with self.assertRaises(subprocess.TimeoutExpired if exit_code is None else RuntimeError):
+                bench.run(self.db, [trial], 1)
+            process.assert_called_once()
+            compute.assert_not_called()
+        status, metrics, program = self.db.execute('SELECT status,metrics,program FROM trials').fetchone()
+        self.assertEqual(status, 'interrupted')
+        self.assertEqual(json.loads(metrics)['usage'], {'input': 8, 'output': 29, 'totalTokens': 37})
+        self.assertEqual(bench.summary(self.db)['reported_tokens'], 37)
+        self.assertIsNone(program)
+        self.assertNotIn('PRIVATE_ERROR_CANARY', metrics)
+        self.assertNotIn('PRIVATE_RESPONSE_CANARY', metrics)
+
+    def test_timeout_requires_one_unambiguous_receipt(self):
+        model = 'openai/gpt-6.2-sol'
+        msg = dict(role='assistant', provider='openai', model='gpt-6.2-sol', usage={'totalTokens': 127})
+        line = json.dumps(dict(type='message_end', message=msg)).encode()
+        for suffix in (b'', b'\n', b'\n{"type":"agent_end","messages":['):
+            self.assertEqual(bench._failed_turn(line + suffix, model, timed_out=True), msg)
+        for stream in (line[:-1], line + b'\n' + line, line + b'\n{\n{}\n', line + b'\n' + line + b'\n{'):
+            self.assertEqual(bench._failed_turn(stream, model, timed_out=True), {})
+        self.assertEqual(bench._failed_turn(line, 'openai/other', timed_out=True), {})
 
     def test_event_stream(self):
         profile = resolve('code')

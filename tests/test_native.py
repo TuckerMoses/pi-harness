@@ -33,13 +33,15 @@ class Local(Probe):
         self.respond(req, call, getattr(self.server, 'answer', 'RESULT-' + req['model']))
 
 
-def stage(home, port, approved=False, baseline=False, fable=False, decisions=False, auto=False):
+def stage(home, port, approved=False, baseline=False, fable=False, decisions=False, auto=False, expanded=False):
     agent = home / '.pi/agent'
     ext = agent / 'extensions/pi-harness'
     ext.mkdir(parents=True)
     policy = home / 'fixture-policy'
     project = os.environ['TEST_BASELINE_PROJECT'] if baseline else RUNTIME['project']
-    shutil.copytree(os.environ['TEST_AUTO_PROJECT'] if auto else project, policy)
+    if auto:
+        project = os.environ['TEST_EXPANDED_PROJECT' if expanded else 'TEST_AUTO_PROJECT']
+    shutil.copytree(project, policy)
     for file in [policy, *policy.rglob('*')]:
         file.chmod(0o700 if file.is_dir() else 0o600)
     for name in ['agents', 'extensions/subagent', 'extensions/pi-permission-system']:
@@ -61,7 +63,7 @@ def stage(home, port, approved=False, baseline=False, fable=False, decisions=Fal
     if auto:
         package = 'TEST_AUTO'
     if decisions:
-        package = 'TEST_DECISIONS'
+        package = 'TEST_EXPANDED' if expanded else 'TEST_DECISIONS'
         shutil.copyfile(Path(os.environ[package]) / 'router', ext / 'router')
     source = (Path(os.environ[package]) / 'index.ts').read_text()
     lookup = source.split("execFileSync('")[1].split("'")[0]
@@ -94,11 +96,12 @@ class Native(unittest.TestCase):
         self.s.history = self.s.requests
         threading.Thread(target=self.s.serve_forever, daemon=True).start()
         self.addCleanup(self.s.shutdown)
-        auto = self._testMethodName.startswith('test_automode')
-        self.agent = stage(self.home, self.s.server_port, approved=not auto, auto=auto,
+        expanded = self._testMethodName.startswith('test_expanded')
+        auto = expanded or self._testMethodName.startswith('test_automode')
+        self.agent = stage(self.home, self.s.server_port, approved=not auto, auto=auto, expanded=expanded,
                            baseline=self._testMethodName == 'test_context_baseline',
                            fable=self._testMethodName == 'test_native_fable',
-                           decisions=self._testMethodName.startswith('test_decisions'))
+                           decisions=expanded or self._testMethodName.startswith('test_decisions'))
 
     def pi(self, *args, prompt='review the parser', deny=False):
         before = len(self.s.requests)
@@ -110,7 +113,7 @@ class Native(unittest.TestCase):
         if deny:
             self.assertIn(b'blocked', proc.stderr.lower())
             self.assertNotIn(b'fixture-gemini', proc.stdout + proc.stderr)
-            return
+            return proc.stderr
         return self.s.requests[before]
 
     def session(self):
@@ -164,7 +167,10 @@ globalThis.fetch = (url, init) => {{
         labels = req['questions']['role']['criteria'] if google else [
             c['value'] for c in req['questions'][0]['choices']]
         probs = {name: 0.0 for name in labels}
-        if choice in probs:
+        if isinstance(choice, tuple):
+            choice, confidence, distribution = choice
+            probs.update(distribution)
+        elif choice in probs:
             probs[choice] = confidence
             probs['scout' if choice == 'clarify' else 'clarify'] = 1 - confidence
         if choice == 'malformed':
@@ -222,6 +228,29 @@ globalThis.fetch = (url, init) => {{
                                               r'next clarify 2\.0%, \d+ ms$')
             self.assertNotIn(receipt['note'], str(self.s.requests))
 
+    def test_decisions_multidisciplinary_margin(self):
+        from profiles import resolve
+        self.router()
+        # Only the first two scores were observed. The tail and ambiguous
+        # controls are synthetic and do not measure provider accuracy.
+        audit = dict(orchestrator=.639, engineer=.154, reviewer=.122, tester=.085)
+        for confidence, scores, expected in [
+            (.639, audit, 'orchestrator'),
+            (.59, audit, 'general'),
+            (.61, dict(orchestrator=.61, engineer=.32, reviewer=.07), 'general'),
+            (.59, dict(orchestrator=.59, engineer=.21, reviewer=.20), 'general'),
+            (.65, dict(orchestrator=.65, clarify=.20, engineer=.15), 'general'),
+            (.65, dict(orchestrator=.65, general=.20, engineer=.15), 'general'),
+            (.81, dict(orchestrator=.61, engineer=.39), 'orchestrator'),
+        ]:
+            with self.subTest(scores=scores, confidence=confidence):
+                self.choices = [('orchestrator', confidence, scores)]
+                request = self.pi(prompt='Audit, clean up and independently verify the project')
+                self.assertIn(resolve(expected)['prompt'], str(request))
+                self.assertEqual('subagent' in {t['function']['name'] for t in request['tools']},
+                                 expected == 'orchestrator')
+                self.assertFalse(self.choices)
+
     def test_decisions_no_fallback(self):
         key = self.router()
         self.choices = ['user', 'malformed', 401, 429, 'timeout']
@@ -266,6 +295,22 @@ globalThis.fetch = (url, init) => {{
             'prior': [{'user': 'help with this', 'clarification': 'What are you building?'},
                       {'user': 'a recipe manager'}, {'user': 'which part first?'}], 'prompt': 'build the UI'})
         self.pi('--session', path, '--role', 'reviewer', deny=True)
+
+    def test_decisions_recover_explicit_general_stays_pinned(self):
+        self.router()
+        self.choices = ['general', 'engineer', 'engineer']
+        self.pi(prompt='help with this')
+        path = self.session()
+        sid = json.loads(Path(path).read_text().splitlines()[0])['id']
+        source = self.agent / 'extensions/pi-harness/index.ts'
+        source.write_text(source.read_text() + '\n// changed policy\n')
+        self.pi('--session', path, deny=True)
+        recovered = self.pi('--session', path, '--role', 'general', '--adopt-role-for', sid,
+                            prompt='build the backend')
+        restarted = self.pi('--session', path, prompt='implement the database migration')
+        for req in (recovered, restarted):
+            self.assertEqual({t['function']['name'] for t in req['tools']}, {'read', 'ls', 'grep', 'find'})
+        self.assertEqual(len(self.calls), 1)
 
     def test_decisions_evidence_and_failure(self):
         self.router()
@@ -391,13 +436,90 @@ globalThis.fetch = (url, init) => {{
         self.pi('--role', 'review', '--model', 'gpt-6', deny=True)  # ambiguous Pi fuzzy match
         self.pi('--role', 'review', '--model', 'sol', '--api-key', 'offline', deny=True)
 
+    def test_rejected_launch_stays_blocked_across_sessions(self):
+        self.pi('--role', 'reviewer')
+        path = self.session()
+        original = Path(path).read_bytes()
+        async def check():
+            proc = await asyncio.create_subprocess_exec(
+                RUNTIME['pi'], '--mode', 'rpc', '--model', 'openai/gpt-6.2-sol', '--api-key', 'offline', '--session', path,
+                cwd=self.work, env=dict(HOME=str(self.home), PATH=os.environ['PATH'], PI_OFFLINE='1'),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                for action in [dict(type='get_state'), dict(type='new_session'),
+                               dict(type='switch_session', sessionPath=path)]:
+                    proc.stdin.write(json.dumps(action).encode() + b'\n')
+                    await proc.stdin.drain()
+                    rejected = False
+                    while line := await proc.stdout.readline():
+                        event = json.loads(line)
+                        if event['type'] == 'extension_ui_request' and event.get('method') == 'notify':
+                            rejected |= 'Managed sessions require subscription login' in event.get('message', '')
+                        if event['type'] == 'response':
+                            self.assertTrue(event['success'])
+                            self.assertTrue(rejected, action['type'])
+                            break
+                    else:
+                        self.fail((action['type'], (await proc.stderr.read())[:400]))
+            finally:
+                if proc.returncode is None:
+                    proc.terminate()
+                await proc.wait()
+        asyncio.run(asyncio.wait_for(check(), 20))
+        self.assertEqual(len(self.s.requests), 1)
+        self.assertEqual(Path(path).read_bytes(), original)
+
+    def test_incompatible_defaults(self):
+        from unittest.mock import patch
+        import native
+        import viewport
+        path = self.agent / 'role-models.json'
+        path.write_text(json.dumps({'engineer': dict(model='sonnet', effort='medium'),
+                                    'tester': dict(model='sol', effort='high'),
+                                    'user': dict(model='luna', effort='low')}))
+        path.chmod(0o600)
+        with patch.dict(os.environ, HOME=str(self.home)):
+            with self.assertRaisesRegex(ValueError, 'reset engineer'):
+                native.defaults(False, False)
+            self.assertEqual(viewport.observer('observe')['model'], resolve('user', 'luna')['model'])
+            change = dict(role='code', reset=True)
+            repair = native.defaults(False, False, change)
+            self.assertTrue(repair['repair'])
+            self.assertEqual(repair['remaining'], ['tester'])
+            self.assertNotIn('roles', repair)
+            with self.assertRaisesRegex(ValueError, 'reset engineer'):
+                native.defaults(False, False, dict(role='user', reset=True))
+            with self.assertRaisesRegex(ValueError, 'reset engineer'):
+                native.defaults(False, False, dict(role='code', model='sol', effort='medium'))
+            args = dict(fable=False, panes=False, expected=repair['revision'], change=change)
+            data = json.loads(path.read_text())
+            data['user']['effort'] = 'medium'
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, 'defaults changed'):
+                native.persist(args)
+            self.assertEqual(json.loads(path.read_text()), data)
+            path.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, 'private'):
+                native.defaults(False, False, change)
+
+    def test_frontend_split(self):
+        design = self.pi(prompt='Design a dashboard layout')
+        self.assertIn('Frontend Designer', str(design))
+        self.assertEqual(design['model'], 'gpt-6.3-astra')
+        self.assertFalse({'write', 'edit', 'bash'} & {t['function']['name'] for t in design['tools']})
+        self.assertIn('Frontend Designer', str(self.pi('--session', self.session())))
+        impl = self.pi('--role', 'frontend-architect')
+        self.assertIn('Frontend Architect', str(impl))
+        self.assertIn('write', {t['function']['name'] for t in impl['tools']})
+        self.pi('--role', 'frontend-user', deny=True)
+
     def test_native_fable(self):
         from test_fable import fixture_cli
         fixture_cli(self.home / '.local/bin/claude', native=True)
         self.pi(prompt='Review the parser: CONTRACT893')
         path = self.session()
 
-        def bridge(*options, fail=False):
+        def bridge(*options, fail=False, effort='high', model='claude-fable-5-2'):
             receipt = self.home / 'fixture-launch'
             receipt.unlink(missing_ok=True)
             proc = subprocess.run([RUNTIME['pi'], '--mode', 'json', '--session', path, *options, '--', 'continue'],
@@ -411,7 +533,8 @@ globalThis.fetch = (url, init) => {{
                 return
             self.assertTrue(receipt.exists(), (proc.stderr[:800], proc.stdout[-1000:]))
             self.assertIn(b'fixture', proc.stdout)
-            self.assertEqual(receipt.read_text(), 'high')
+            self.assertEqual(receipt.read_text(), effort)
+            self.assertEqual((self.home / 'fixture-model').read_text(), model)
 
         # The guarded Fable route is 200k. A switch must not force automatic
         # compaction or disclose the history when the smaller window won't fit.
@@ -422,6 +545,52 @@ globalThis.fetch = (url, init) => {{
         copied.write_text(''.join(json.dumps(e) + '\n' for e in entries))
         self.pi('--session', str(copied), '--model', 'fable', deny=True)
         self.assertFalse((self.home / 'fixture-launch').exists())
+
+        # RPC compaction can start inference without sending a prompt.
+        async def compact_blocked():
+            proc = await asyncio.create_subprocess_exec(
+                RUNTIME['pi'], '--mode', 'rpc', '--session', str(copied),
+                '--model', 'claude-bridge/claude-fable-5-2', cwd=self.work,
+                env=dict(HOME=str(self.home), TMPDIR=str(self.home), PATH=os.environ['PATH'], PI_OFFLINE='1'),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                proc.stdin.write(b'{"type":"compact"}\n')
+                await proc.stdin.drain()
+                while line := await proc.stdout.readline():
+                    event = json.loads(line)
+                    if event['type'] == 'response':
+                        self.assertFalse(event['success'])
+                        self.assertIn('cancel', event['error'].lower())
+                        return
+                self.fail('missing compact response')
+            finally:
+                if proc.returncode is None:
+                    proc.terminate()
+                await proc.wait()
+
+        settings = self.agent / 'settings.json'
+        original = settings.read_text()
+        settings.write_text(json.dumps(dict(json.loads(original), compaction={'keepRecentTokens': 0})))
+        try:
+            asyncio.run(asyncio.wait_for(compact_blocked(), 20))
+        finally:
+            settings.write_text(original)
+        self.assertFalse((self.home / 'fixture-launch').exists())
+        self.assertFalse(any(e['type'] == 'compaction' for e in map(json.loads, copied.read_text().splitlines())))
+        sid = entries[0]['id']
+        for legacy in (True, False):
+            with self.subTest(legacy=legacy):
+                rows = [e.copy() for e in entries if not (legacy and e['type'] == 'custom')]
+                for prev, row in zip(rows, rows[1:]):
+                    if legacy:
+                        row['parentId'] = prev.get('id') if prev['type'] != 'session' else None
+                    if row.get('customType') == 'pi-harness:selection/v1':
+                        row['customType'] = 'unrelated'
+                copied.write_text(''.join(json.dumps(e) + '\n' for e in rows))
+                blocked = self.pi('--session', str(copied), '--role', 'reviewer', '--adopt-role-for', sid,
+                                  '--model', 'fable', deny=True)
+                self.assertRegex(blocked.lower(), rb'context|window|compact')
+                self.assertFalse((self.home / 'fixture-launch').exists())
         bridge('--model', 'fable')
         # The scripted CLI does not append Claude records. Check the bridge's
         # synthetic import, then exercise its missing-mirror path on restart.
@@ -429,6 +598,10 @@ globalThis.fetch = (url, init) => {{
         self.assertTrue(any('CONTRACT893' in p.read_text() for p in mirrors.rglob('*.jsonl')))
         shutil.rmtree(mirrors)
         bridge()  # resume latest selection without CLI flags
+        shutil.rmtree(mirrors)
+        bridge('--model', 'opus', model='claude-opus-5-6')
+        shutil.rmtree(mirrors)
+        bridge('--model', 'sonnet', '--thinking', 'medium', model='claude-sonnet-5-6', effort='medium')
         shutil.rmtree(mirrors)
         (self.home / 'signed-out').touch()
         bridge(fail=True)
@@ -558,6 +731,40 @@ globalThis.fetch = (url, init) => {{
         req = self.pi('--session', str(path), '--role', 'reviewer', '--adopt-role-for', sid)
         self.assertEqual(req['model'], 'gpt-6.2-sol')
 
+    def test_expanded_general(self):
+        self.router()
+        self.choices = ['clarify', 'engineer']
+        self.s.reviews = ['0']
+        self.s.jobs = [('write', {'path': 'fixture', 'content': 'FILE_OK'}),
+                       ('bash', {'command': 'printf SHELL_OK'}),
+                       ('write', {'path': 'blocked.key', 'content': 'blocked'})]
+        first = self.pi('--model', 'astra', prompt='Write fixture and run checks')
+        self.assertEqual({t['function']['name'] for t in first['tools']},
+                         {'read', 'ls', 'grep', 'find', 'edit', 'write', 'bash'})
+        self.assertEqual((self.work / 'fixture').read_text(), 'FILE_OK')
+        self.assertFalse((self.work / 'blocked.key').exists())
+        self.assertIn('SHELL_OK', str(self.s.requests[-2]['messages'][-1]))
+        self.assertEqual(self.s.reviews, [])
+        path = self.session()
+        req = self.pi('--session', path, prompt='Implement the API')
+        self.assertIn(resolve('engineer')['prompt'], str(req))
+        self.assertEqual(len(self.calls), 2)
+        pinned = self.pi('--role', 'general', prompt='implement the change')
+        self.assertIn('write', {t['function']['name'] for t in pinned['tools']})
+        self.assertEqual(len(self.calls), 2)
+
+    def test_expanded_inspection(self):
+        for role in ('architect', 'reviewer', 'researcher', 'scout'):
+            self.s.reviews = ['0', '1', dict(decision='allow', tier='explicit_intent', reason='fixture')]
+            self.s.jobs = [('bash', {'command': 'printf CHECK_OK'}), ('bash', {'command': 'touch unexpected'})]
+            req = self.pi('--role', role, '--model', 'astra', prompt='Check the local result')
+            self.assertEqual({t['function']['name'] for t in req['tools']}, {'read', 'ls', 'grep', 'find', 'bash'})
+            self.assertEqual(self.s.reviews, [])
+            self.assertIn('CHECK_OK', str(self.s.requests[-4]['messages'][-1]))
+            self.assertFalse((self.work / 'unexpected').exists())
+            self.assertIn(role, str(self.s.requests[-2]['messages']))
+            self.assertIn('permission', str(self.s.requests[-1]['messages'][-1]).lower())
+
     def test_automode_shell(self):
         self.s.reviews = ['0', 'invalid', '1', dict(decision='block', tier='hard_deny', reason='test')]
         self.s.jobs = [('bash', {'command': 'printf APPROVED'}), ('bash', {'command': 'printf UNREVIEWED'}),
@@ -598,6 +805,7 @@ globalThis.fetch = (url, init) => {{
             self.assertNotIn('PRIVATE_PREFACE', str(messages))
             self.assertNotIn(question, str(messages[:-2]))
             self.assertIn(json.dumps({'toolName': 'bash', 'input': {'command': command},
+                                      'assignment': {'role': 'engineer', 'worker': False, 'inspection': False},
                                       'precedingAssistantQuestion': question}, separators=(',', ':')),
                           str(messages[-2]['content']))
         self.assertNotIn('precedingAssistantQuestion', Path(path).read_text())

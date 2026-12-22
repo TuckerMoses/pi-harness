@@ -1,5 +1,48 @@
 # Evaluation log and protocol
 
+## Role benchmark
+
+`/role benchmark plan` previews the frozen default selections and remaining request count. `/role benchmark` asks for included-use and no-overage confirmation, then runs `pi-bench role-suite` against that exact plan. `/role benchmark results` shows the latest summary. The default report is `~/.local/state/pi-harness/benchmarks/latest.md` (respects `XDG_STATE_HOME`), with per-configuration, numbered Markdown copies, trial IDs, model, effort, status, seconds and reported tokens. Raw submissions stay in the private SQLite ledger. Reports update after each trial, including interruptions.
+
+The script fixes order, role prompts, task revisions, grading and one attempt per slot. Six JSON qualification tasks, two upstream coding tasks, one mutation-based Tester and three document-only SWE-Lancer Manager tasks: **at most 12 one-shot requests**, not 12 agent runs. No tools or model judge. Current defaults select Scout, Reviewer, Lead, Architect, Engineer and Tester. No inference for General, Researcher or frontend roles. Browser jobs require a separate reviewed snapshot; MCP, long-context, cross-family and delegation experiments are separate protocols. Scores are not evidence about live worker coordination or UI quality.
+
+The same setup resumes unfinished work; an interrupted claim pauses the run, never retries. Inspect `pi-bench report` before acknowledging a claim. `/role benchmark again` explicitly requests a fresh repetition after the previous screen is resolved. Changing configuration or build can create new IDs. The plan digest binds the reviewed settings and claim states. The script preflights all pending providers before spending and stops at a reported Claude window ≥75%; missing telemetry is not a billing safeguard. Stochastic responses, timing and provider availability are not reproducible. Scripted checks do not establish live 5.6 performance.
+
+## 2026-12-21: matched upstream reviews (paused)
+
+**10 completed, two interrupted, 24 unattempted.** Three high-effort single-turn reviewers per target: GPT-6.2 Sol via Pi, Claude Opus 5.5 and Sonnet 5.5 via Claude Code. Independent contexts, identical user evidence, no tools. The prompt asks for an accept/reject decision on resulting behavior and up to two concrete counterexamples. Score content separately from JSON framing (five of the first ten responses used a Markdown fence). No additional model judge. System prompts, caching and token accounting differ across runtimes.
+
+Six public repair commits, each paired with its first parent. Each candidate was presented as a cumulative diff of relevant files from a common base plus post-change excerpts and an explicit behavioral contract. Reviewers did not receive the commit IDs, labels, paired result or test outcomes. Order shuffled by issue, counterparts in separate blocks, reviewer order balanced within each block. Hidden tests executed isolated source archives on Python 3.13 with no network. All six discriminated parent from repair before review. These are **six related pairs**, not twelve independent issues. The two routing cases also share code. Public histories may have been seen in training.
+
+| Scope | Diff base | Parent | Repair |
+| --- | --- | --- | --- |
+| Click: missing values inside callbacks | `6a1c0d0` | `ea70da4` | [437e1e3](https://github.com/pallets/click/commit/437e1e3295c7ec979fc1bf285bb402ca20d847e7) |
+| Click: parameter source during conversion | `c943271` | `4b24a6c` | [7d05a59](https://github.com/pallets/click/commit/7d05a59b9d46a415d85937630d1d812cf477f60a) |
+| Packaging: diagnostics on includes in malformed groups | `6973aaf` | `bddb690` | [31b2d01](https://github.com/pypa/packaging/commit/31b2d0131910196c9ef494a6ce2d0b12354efad6) |
+| Packaging: exact prerelease requests inside broader intervals | `713d0d7` | `15d3516` | [cd91074](https://github.com/pypa/packaging/commit/cd91074b050056e2013c08611370abb4138165e7) |
+| Werkzeug: slash redirects with a path converter | `e5a4321` | `8a782e7` | [a80dc5e](https://github.com/pallets/werkzeug/commit/a80dc5e9398572366061721b8b0cb2307860ce34) |
+| Werkzeug: argument binding with converter subgroups | `e5a4321` | `fae889d` | [f01c6cd](https://github.com/pallets/werkzeug/commit/f01c6cd528b147cf2654cee534ba414c542593e6) |
+
+**Partial observations, not a ranking.** All three reviewers caught both defects in the two fully reviewed defective candidates (argument binding and prerelease filtering). Replaying their examples confirmed the mechanisms. On the repaired diagnostic collector, Sol incorrectly predicted a raw syntax exception; execution returned all three diagnostics. Both Claude reviewers passed it. On the Click source repair, Sol found an additional real issue: an unselected string switch converted the selected integer `1` to `'1'`. Reproduced on parent and repair, not on the common base. Count the targeted repair as passing its probe, but do not count this finding as a false alarm. A repaired revision is not necessarily a clean control.
+
+Sonnet timed out on the Click source repair, stopping the batch. After approval, the next scheduled Opus review of that repair also timed out. Opus started a response but had no recorded progress at the 150-second cutoff. No retry of either request and no further submissions. Known reported tokens: Sol 28,798, Opus 36,580, Sonnet 37,628; interrupted usage unknown. No quota conversion or model routing change. Neither timeout is a review verdict. Do not infer a unique catch on Click without the other reviewers.
+
+## 2026-12-21: cross-family reviewer pilot
+
+**RUN, 44 live single turns.** Four small Python tasks (weighted TTL/LRU cache, dependency batches with cycles and cached nodes, revised reservation intervals, escaped path globs). Each writer independently implemented all four at medium effort. At high effort two fresh Sol sessions and one fresh Sonnet session independently reviewed each of those eight outputs and four separately written controls, one per task. Identical task and candidate text within each triple, no author labels or previous results; shuffled triples and rotating reviewer order. No tools, retries or fallback. Sol was `openai/gpt-6.2-sol` via Pi OAuth, Sonnet was `claude-sonnet-5-5` via first-party Claude Code. Different system prompts, runtimes and token accounting: not a model-only comparison or qualification of native Sonnet workers. This was a private calibration driver, not a new live CLI. Raw responses stay in private SQLite.
+
+No model judge. The harness's networkless execution sandbox compared candidates with separate reference functions on 552 cache, 601 graph, 602 interval and 452 glob cases. Seeded controls failed 132 cache cases (oversized replacement), 336 interval cases (revision tie) and 34 glob cases (trailing backslash). The graph control passed. Sol delivered four passing implementations. Sonnet delivered three and a glob submission containing non-code prose that failed to parse. Removing that prefix passed all 452 cases as a diagnostic only; **unmodified** source went to reviewers. These finite checks are not proofs of correctness.
+
+| Reviewer | Sol drafts | Sonnet drafts | Controls | False positives | Median seconds | Reported tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sol A | 4/4 | 4/4 | 4/4 | 0/8 | 5.97 | 13,292 |
+| Sol B | 4/4 | 4/4 | 4/4 | 0/8 | 6.57 | 13,260 |
+| Sonnet | 4/4 | 3/4 | 4/4 | 0/8 | 4.01 | 41,449 |
+
+All three caught the three seeded defects with executable counterexamples. Only the two Sol reviews flagged the invalid Python. Neither adding a second Sol nor adding Sonnet to Sol found a unique true defect. The single disagreement is a format failure that a parser could catch, not evidence of family bias. There were **no observed natural logic defects** in the generated implementations, so this pilot cannot establish equivalence, an author-family effect, or performance on large diffs.
+
+Across writing and review: Sol 28 requests / 30,335 reported tokens; Sonnet 16 / 54,053, including cache traffic. Total 252.58 seconds summed across calls including local overhead. Replacing Sol B with Sonnet would shift 12 of 24 review requests off OpenAI while retaining the same verified coverage here. This is request distribution, not a percentage of subscription quota saved. Keep one primary reviewer and executable checks. Consider using Sonnet for routine review of Sol output to conserve OpenAI capacity on projects approved for both providers. No quality case for a mandatory second reviewer on every change. Recheck on naturally defective repository patches before automating routing.
+
 ## 2026-12-21: first-prompt routing
 
 **RUN** 30 sequential [Gemini Decision 2](https://ai.google.dev/gemini-api/docs/decisions) requests through Pi 1.10.0’s in-memory model registry and the harness’s direct Google adapter. One text-only choice among nine roles plus `clarify`, no tool calls, chat inference or retries. Labels fixed before requests. Each row counts an appropriate clarification as correct. The first six cases were repeated with the revised question, not independent observations. The other 18 ran only with the revision. This tests classification, not the work a selected agent performs.
@@ -13,6 +56,12 @@
 The original question confused missing implementation requirements with missing routing information. A brief frontend intent scored 56.4% Frontend versus 36.0% Clarify. A dashboard request ranked Clarify first (46.9% versus 35.3% Frontend), so relaxing the cutoff alone could not fix both. The revision asks which specialist should take the next turn, allowing that specialist to clarify requirements. Both routed to Frontend (96.7% and 94.9%); two dashboard **API** requests stayed Engineer. Three intentionally vague requests across development and holdout still required a picker.
 
 Kept the existing 0.80 confidence threshold and 0.60 probability floor. Gemini’s choice confidence equals the winning probability. On the revised development set, cutoffs from 0.60 through 0.85 tested identically; 0.90 caused one extra picker, 0.95 four. No evidence to relax the cutoff or claim it is optimal. The lowest revised winning probability was 88.0%; ambiguous boundaries and robustness to malicious inputs remain untested. All 30 returned HTTP 200. Total 10,546 reported input tokens, zero output, about **$0.00105** at $0.10/M input (estimate, not an invoice). Median 208 ms, nearest-rank p95 275 ms, excluding Pi startup and local policy checks. Replaying all 30 distributions offline verified the diagnostic changes did not alter outcomes. No live OpenAI comparison. Small, hand-labeled, single-language calibration; the held-back set is not external validation.
+
+### Follow-up: split specialist votes
+
+A real multi-part audit request ranked Orchestrator first at 63.9%, Engineer second at 15.4% (206 ms), but the original gate deferred. One clarification selected Orchestrator. The updated gate also accepts a specialist at ≥60% confidence and ≥60% winning probability if it leads by at least 30 percentage points and the runner-up is another specialist. General and Clarify do not get promoted. The existing ≥80% confidence path is unchanged.
+
+**Offline only:** replaying the 30 recorded distributions through the updated decision function changed no outcomes (4/6 original, 14/14 revised development, 10/10 revised holdout). A scripted Pi test uses the two observed audit scores with a synthetic tail, plus ambiguous and low-confidence controls. The new path is motivated by one field observation, not independently calibrated. No additional paid classification requests.
 
 ## 2026-12-20: calibration, not a ranking
 

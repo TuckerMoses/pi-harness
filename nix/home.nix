@@ -11,15 +11,19 @@ let
   references = lib.mapAttrs (_: document) cfg.team.references;
   frontendDesign = if cfg.project.frontendDesign == null then null else document cfg.project.frontendDesign;
   panes = cfg.native.backend == "herdr";
-  inherit (cfg.native) capture recovery autoMode;
-  project = import ./policy.nix { inherit pkgs extensions references frontendDesign panes capture recovery autoMode; };
-  bench = import ./runtime.nix (runtime // { inherit project frontendDesign; }
+  inherit (cfg.native) capture recovery autoMode expandedRoles;
+  project = import ./policy.nix { inherit pkgs extensions references frontendDesign panes capture recovery autoMode expandedRoles; };
+  inherit (cfg.native) modelPreset reviewClaude;
+  claudeEnabled = cfg.native.fable || modelPreset == "claude" || cfg.native.claude;
+  bench = import ./runtime.nix (runtime // { inherit project frontendDesign panes modelPreset claudeEnabled; }
     // lib.optionalAttrs cfg.browser.enable { inherit preview; });
   native = import ./native.nix {
-    inherit pkgs extensions panes capture recovery autoMode;
+    inherit pkgs extensions panes capture recovery autoMode expandedRoles;
     inherit (cfg.native) router;
     runtime = bench.nativeRuntime;
-    bridge = if cfg.native.fable then runtime.bridge else null;
+    bridge = if claudeEnabled then runtime.bridge else null;
+    inherit reviewClaude;
+    bench = if cfg.bench.enable || cfg.browser.enable || modelPreset == "claude" then bench else null;
   };
   referenceList = lib.optionalString (references != {}) (''
 
@@ -38,10 +42,18 @@ in {
       description = "Advisory Claude usage thresholds in percent. Does not enable inference.";
     };
     native.enable = lib.mkEnableOption "managed roles and automatic routing in ordinary Pi (requires reviewed settings)";
-    native.fable = lib.mkEnableOption "explicit Fable selection in direct sessions (requires Claude Max/Ultra with extra usage disabled)";
+    native.fable = lib.mkEnableOption "legacy spelling of native.claude";
+    native.claude = lib.mkEnableOption "selectable guarded Claude models (Max/Ultra with extra usage disabled)";
+    native.modelPreset = lib.mkOption {
+      type = lib.types.enum [ "openai" "claude" ];
+      default = "openai";
+      description = "Base role defaults. The mixed Claude preset includes /role benchmark and requires Herdr.";
+    };
+    native.reviewClaude = lib.mkEnableOption "send Claude actions, instructions and selected history to OpenAI Luna for approval review";
     native.capture = lib.mkEnableOption "bounded previews and branch-local paging for oversized native results in direct shell roles";
     native.recovery = lib.mkEnableOption "branch-local reminders and recall after ordinary Pi compaction";
     native.autoMode = lib.mkEnableOption "pi-automode review of shell and delegation asks via OpenAI subscription Luna";
+    native.expandedRoles = lib.mkEnableOption "writable General and reviewed shell checks for specialists and Herdr workers (requires autoMode)";
     native.router = lib.mkOption {
       type = lib.types.enum [ "local" "gemini" "openai" ];
       default = "local";
@@ -79,8 +91,17 @@ in {
         notify < review && review < pause && pause < ceiling);
       message = "Pi usage thresholds require notify < review < pause < ceiling.";
     } {
-      assertion = !(capture || recovery || autoMode || cfg.native.fable || cfg.native.router != "local") || cfg.native.enable;
+      assertion = !(capture || recovery || autoMode || claudeEnabled || cfg.native.router != "local") || cfg.native.enable;
       message = "Capture, recovery, auto mode, Fable and Decisions require native roles.";
+    } {
+      assertion = modelPreset != "claude" || panes;
+      message = "The Claude preset needs Herdr for managed Claude workers.";
+    } {
+      assertion = !reviewClaude || (autoMode && claudeEnabled);
+      message = "Claude review requires autoMode and the Claude bridge.";
+    } {
+      assertion = !expandedRoles || autoMode;
+      message = "Expanded roles require native.autoMode for shell review.";
     } {
       assertion = !(cfg.tidy && cfg.foldReads);
       message = "Use either tidy or foldReads, not both.";

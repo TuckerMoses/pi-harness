@@ -144,6 +144,18 @@ class Fable(unittest.TestCase):
             bridge.assert_called_once()
         self.assertEqual(db.execute('SELECT status FROM trials ORDER BY started').fetchall(), [('reviewed',), ('pass',)])
 
+    def test_role_suite_bridge(self):
+        for alias, effort in [('opus', 'high'), ('sonnet', 'medium')]:
+            with self.subTest(alias=alias), TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+                binary = Path(tmp, 'fixture')
+                fixture_cli(binary)
+                profile = resolve('tester', alias, effort=effort)
+                answer, receipt = fable.bridge(binary, profile, task.TESTER)
+                self.assertEqual((answer, receipt['usage']['totalTokens']), (b'fixture', 11))
+                Path(tmp, 'substitute').touch()
+                with self.assertRaises(RuntimeError):
+                    fable.bridge(binary, profile, task.TESTER)
+
     def test_real_bridge_fake_cli(self):
         # No credentials or real Claude process: SDK initialization and one scripted streaming turn.
         with TemporaryDirectory() as tmp:
@@ -167,7 +179,7 @@ from pathlib import Path
 args=sys.argv
 if native:
     if args[1:] == ['--version']:
-        print('2.1.353')
+        print('2.1.354')
         sys.exit()
     if args[1:] == ['auth','status','--json']:
         print(json.dumps(dict(loggedIn=not Path.home().joinpath('signed-out').exists(),
@@ -176,13 +188,15 @@ if native:
     args=[part for arg in args for part in (arg.split('=',1) if arg.startswith('--') else [arg])]
     assert os.environ['CLAUDE_CODE_MAX_RETRIES']=='0' and not os.getenv('ANTHROPIC_API_KEY')
     assert '--no-chrome' in args and '--disable-slash-commands' in args and '--strict-mcp-config' in args
-    assert args[args.index('--model')+1]=='claude-fable-5-2'
+    assert args[args.index('--model')+1] in ('claude-fable-5-2','claude-opus-5-6','claude-sonnet-5-6')
+    Path.home().joinpath('fixture-model').write_text(args[args.index('--model')+1])
     Path.home().joinpath('fixture-launch').write_text(args[args.index('--effort')+1])
 else:
     assert '--permission-mode' not in args and '--safe-mode' in args and '--no-session-persistence' in args
 assert args[args.index('--tools')+1] == args[args.index('--setting-sources')+1] == ''
 sid=args[args.index('--session-id' if '--session-id' in args else '--resume')+1]
-model='claude-fable-5-2'
+model=args[args.index('--model')+1]
+if Path.home().joinpath('substitute').exists(): model='claude-opus-5-5'
 def send(kind,**kwargs):
     print(json.dumps(dict(type=kind,session_id=sid,uuid=str(uuid.uuid4()),**kwargs)),flush=True)
 for line in sys.stdin:

@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
-from bench import state
+from access import read_regular, state
 
 
 def window(raw, used, reset):
@@ -26,6 +26,21 @@ def claude_windows(raw):
     # No raw status line, unrelated fields, session IDs or paths are persisted.
     return {key: window(raw.get(key), 'used_percentage', 'resets_at')
             for key in ('five_hour', 'seven_day')}
+
+
+def cached_reading(path):
+    # A stale or hand-edited cache must not become a source of arbitrary report fields.
+    try:
+        raw = json.loads(read_regular(path, 8192))
+    except (FileNotFoundError, ValueError, RecursionError):
+        return {}
+    if not isinstance(raw, dict) or type(raw.get('received')) is not int or not 0 <= raw['received'] <= sys.maxsize:
+        return {}
+    windows = raw.get('windows')
+    if not isinstance(windows, dict):
+        return {}
+    return dict(received=raw['received'], windows={
+        key: window(windows.get(key), 'used_percent', 'resets_at') for key in ('five_hour', 'seven_day')})
 
 
 def policy():
@@ -69,7 +84,7 @@ def claude(capture=False):
         temp.write_text(json.dumps(reading))
         temp.replace(path)
     else:
-        reading = json.loads(path.read_text()) if path.exists() else {}
+        reading = cached_reading(path)
     alert = assess(reading, policy(), time.time())
     return dict(source='Claude Code rate_limits (reported, not polled)', reading=reading, alert=alert,
                 inference='paused: plan, overage and separate Fable allowance require independent checks')

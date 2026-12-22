@@ -1,12 +1,25 @@
-"""Subscription preflight and provider breakers shared with native Pi. No trial runner."""
+"""Local file access, subscription preflight and provider breakers. No trial runner."""
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 from tempfile import TemporaryDirectory
 
-from profiles import RUNTIME
+
+def read_regular(path, limit):
+    """Bound the actual read and reject links or special files at the final component."""
+    error = 'missing or invalid file: ' + path.name
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(error)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as src:
+        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+            raise ValueError(error)
+        data = src.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(error)
+    return data
 
 
 def state():
@@ -27,6 +40,7 @@ def check_breaker(db, model):
 
 
 def clean_env():
+    from profiles import RUNTIME
     return dict(HOME=str(Path.home()), PATH=RUNTIME['tools'], PI_OFFLINE='1', LANG='C.UTF-8')
 
 

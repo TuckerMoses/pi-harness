@@ -46,12 +46,21 @@ def plan(profiles, repeats, name=task.DEFAULT, frames=None):
 
 def error_category(message):
     # Persist a category, not raw error text, HTTP bodies, headers or account details.
+    if not isinstance(message, str):
+        return 'unclassified'
     for category, pattern in [
         ('quota_or_limit', r'\b429\b|rate.limit|quota|credits|usage limit|overage'),
-        ('unsupported_model', r'model.{0,150}(not (supported|available|found)|unsupported|does not exist)|access to (this |the )?model|model_not_found'),
-        ('authentication', r'\b40[13]\b|unauthorized|forbidden|authentication|sign.in'),
-        ('bad_request', r'\b400\b|invalid.request|unsupported'),
+        ('authentication', r'\b40[13]\b|unauthorized|forbidden|authentication|sign.in|'
+                           r'invalid (api key|credentials)|permission denied|access denied'),
         ('transport', r'connection|network|timeout|timed out|fetch failed'),
+        ('unclassified', r'\b5\d\d\b|temporar|overloaded|try again|service unavailable|\baccess\b|\bpermissions?\b'),
+        # This is the only category that lets a different model keep spending.
+        # A 404/model_not_found can also mean missing account permissions. Accept
+        # only a standalone, positive statement of unsupported-model status.
+        ('unsupported_model', r'\A\s*(?:unsupported_model|model_not_supported|'
+                              r'(?:the )?model(?: [`"\']?[\w./-]+[`"\']?)? (?:is )?not supported'
+                              r'(?: by this account)?)\.?\s*\Z'),
+        ('bad_request', r'\b400\b|invalid.request|unsupported'),
     ]:
         if re.search(pattern, message, re.I):
             return category
@@ -63,7 +72,32 @@ def submission(answer, script):
     return (block[1] if script and block else answer).encode()
 
 
-def extract(stdout, model, script=True):
+def _reported_usage(msg):
+    usage = msg.get('usage')
+    counts = {}
+    for key in ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'):
+        value = usage.get(key) if isinstance(usage, dict) else None
+        counts[key] = value if type(value) is int and value >= 0 else None
+    return counts
+
+
+def _failure_metrics(reason, msg):
+    # On an error Pi may supply an all-zero placeholder before receiving any usage.
+    counts = {k: v for k, v in _reported_usage(msg).items() if v is not None}
+    metrics = dict(failure=reason)
+    if any(counts.values()):
+        metrics['usage'] = counts
+    return metrics
+
+
+class _IncompleteResponse(RuntimeError):
+    def __init__(self, reason, msg, *, process_failed=False):
+        super().__init__(f'Pi failed ({reason}); not retrying or changing provider' if process_failed else
+                         f'incomplete response ({reason}); review before retry')
+        self.metrics = _failure_metrics(reason, msg)
+
+
+def _single_turn(stdout, model):
     turns = []
     settled = False
     for line in stdout.split(b'\n'):
@@ -76,15 +110,40 @@ def extract(stdout, model, script=True):
             turns.append(event['message'])
         if event['type'] == 'agent_settled':
             settled = not event['aborted']
-    if not settled or len(turns) != 1 or turns[0]['stopReason'] != 'stop':
-        category = error_category(turns[-1].get('errorMessage', '')) if turns else 'no_assistant_response'
+    if len(turns) != 1:
+        category = 'unclassified' if turns else 'no_assistant_response'
         raise RuntimeError(f'incomplete response ({category}); review before retry')
     msg = turns[0]
-    if msg['provider'] + '/' + msg['model'] != model:
+    if f"{msg.get('provider')}/{msg.get('model')}" != model:
         raise RuntimeError('provider or model changed')
+    return msg, settled
+
+
+def _failed_turn(stdout, model, *, timed_out=False):
+    # A timeout can split the following event. Preserve complete records,
+    # including a valid final event without a newline. Never skip interior errors.
+    stdout = stdout or b''
+    if timed_out and not stdout.endswith(b'\n'):
+        prefix, _, tail = stdout.rpartition(b'\n')
+        try:
+            json.loads(tail)
+        except (ValueError, RecursionError):
+            stdout = prefix
+    try:
+        msg, _ = _single_turn(stdout, model)
+        return msg
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError, RuntimeError):
+        return {}
+
+
+def extract(stdout, model, script=True):
+    msg, settled = _single_turn(stdout, model)
+    reason = msg.get('stopReason')
+    if not settled or reason != 'stop':
+        category = reason if reason in ('length', 'incomplete', 'aborted') else error_category(msg.get('errorMessage'))
+        raise _IncompleteResponse(category, msg)
     answer = ''.join(c['text'] for c in msg['content'] if c['type'] == 'text').strip()
-    usage = {k: msg['usage'].get(k) for k in ('input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens')}
-    return submission(answer, script), usage
+    return submission(answer, script), _reported_usage(msg)
 
 
 def isolated_command(profile, tmp):
@@ -124,12 +183,16 @@ def infer(profile, name, frames=None):
                 cmd.append('@' + path.name)
             cmd.append(visual.PROMPT)
         started = time.monotonic()
-        proc = subprocess.run(cmd, cwd=tmp, env=env, stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=150)
+        try:
+            proc = subprocess.run(cmd, cwd=tmp, env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=150)
+        except subprocess.TimeoutExpired as exc:
+            exc.metrics = _failure_metrics('TimeoutExpired', _failed_turn(exc.output, profile['model'], timed_out=True))
+            raise
         elapsed = round(time.monotonic() - started, 2)
     if proc.returncode:
         category = error_category(proc.stderr.decode(errors='replace'))
-        raise RuntimeError(f'Pi failed ({category}); not retrying or changing provider')
+        raise _IncompleteResponse(category, _failed_turn(proc.stdout, profile['model']), process_failed=True)
     program, usage = extract(proc.stdout, profile['model'], name in task.OUTPUTS)
     return program, dict(seconds=elapsed, bytes=len(program), usage=usage)
 
@@ -236,14 +299,12 @@ def acknowledge(db, trial_id):
             raise ValueError('expected the ID of an unresolved claim')
 
 
-def run(db, trials, budget, replay=None):
+def run(db, trials, budget, replay=None, *, guarded_cli=None):
     # Claim BEFORE inference. An interrupted request is deliberately not retried:
     # after a crash we cannot know whether the provider already charged for it.
     for trial_id, spec in trials:
         profile = spec['profile']
-        if not profile['model'].startswith('openai/'):
-            print(trial_id, 'paused: unverified provider usage/billing')
-            continue
+        claude = guarded_cli and profile['model'].startswith('claude-bridge/')
         if profile['role'] != task.role(spec['task']):
             raise ValueError('trial role mismatch')
         if spec['task'] in visual.CASES:
@@ -256,6 +317,9 @@ def run(db, trials, budget, replay=None):
                 raise RuntimeError('unresolved inference claim; review before continuing')
             continue
         if not row:
+            if not claude and not profile['model'].startswith('openai/'):
+                print(trial_id, 'paused: unverified provider usage/billing')
+                continue
             if not budget:
                 print(trial_id, 'queued')
                 continue
@@ -265,7 +329,12 @@ def run(db, trials, budget, replay=None):
                            (trial_id, json.dumps(spec), 'running', int(time.time())))
             budget -= 1
             try:
-                if spec['task'] in task.REVIEWS:
+                if claude:
+                    import fable
+                    started = time.monotonic()
+                    program, metrics = fable.bridge(guarded_cli, profile, spec['task'])
+                    metrics.update(seconds=round(time.monotonic() - started, 2), bytes=len(program))
+                elif spec['task'] in task.REVIEWS:
                     import evidence
                     program, metrics = evidence.infer(profile, spec['task'])
                 elif spec['task'] in visual.CASES:
@@ -274,7 +343,8 @@ def run(db, trials, budget, replay=None):
                     program, metrics = infer(profile, spec['task'])
             except BaseException as exc:
                 kind = re.search(r'^(?:incomplete response|Pi failed) \(([a-z_]+)\)', str(exc))
-                info = json.dumps(getattr(exc, 'metrics', {'failure': kind[1] if kind else type(exc).__name__}))
+                failed = dict(getattr(exc, 'receipt', {}), failure=kind[1] if kind else type(exc).__name__)
+                info = json.dumps(getattr(exc, 'metrics', failed))
                 with db:
                     db.execute("UPDATE trials SET status='interrupted',metrics=? WHERE id=?", (info, trial_id))
                 raise
@@ -313,4 +383,19 @@ def run_trials(trials, budget, replay=None):
         if name not in visual.CASES:
             print(task.controls(name), flush=True)
     with exclusive(), closing(ledger()) as db:
+        # Check even arms outside the budget before spending on their comparator.
+        # Saved answers can still be graded offline during a provider pause.
+        models, saved = set(), []
+        for key, spec in trials:
+            row = db.execute('SELECT status FROM trials WHERE id=?', (key,)).fetchone()
+            if not row or row[0] in ('running', 'interrupted'):
+                models.add(spec['profile']['model'])
+            elif row[0] == 'submitted':
+                saved.append((key, spec))
+        try:
+            for model in sorted(models):
+                check_breaker(db, model)
+        except RuntimeError:
+            run(db, saved, 0, replay)
+            raise
         run(db, trials, budget, replay)

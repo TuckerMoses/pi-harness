@@ -29,6 +29,8 @@ def route(text):
         has('frontend|front.end|dashboard|ui') and has('backend|database|back.end|migrations?')):
         return 'orchestrator'
     if has('frontend|front.end|ui|css|layout|dashboard|mobile|navigation|navbar|button|sidebar|responsive|redesign|landing page'):
+        if has('design|mockup|wireframe|visual direction|design brief') and not has('build|implement|code|fix'):
+            return 'frontend-design'
         return 'frontend'
     if has('write tests?|regression tests?|test coverage'):
         return 'tester'

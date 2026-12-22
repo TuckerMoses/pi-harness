@@ -18,6 +18,19 @@ let
     postPatch = ''
       ${pkgs.jq}/bin/jq 'del(.devDependencies, .peerDependencies, .scripts)' package.json > manifest
       mv manifest package.json
+      # The pinned Pi catalog predates 5.6. Register conservative metadata only;
+      # these IDs must reach the CLI unchanged, never via a floating alias.
+      substituteInPlace src/models.ts \
+        --replace-fail 'const GATED_MODELS: Record<string, { from: string; name: string }> = {' 'const GATED_MODELS: Record<string, { from: string; name: string }> = {
+          "claude-opus-5-6": { from: "claude-opus-5-5", name: "Claude Opus 5.6" },
+          "claude-sonnet-5-6": { from: "claude-sonnet-5-5", name: "Claude Sonnet 5.6" },'
+      substituteInPlace src/index.ts \
+        --replace-fail 'for await (const message of sdkQuery) {' 'for await (const message of sdkQuery) {
+          if ((message.type === "system" && message.subtype === "init" && message.model !== model.id) ||
+              (message.type === "stream_event" && message.event.type === "message_start" && message.event.message.model !== model.id) ||
+              (message.type === "assistant" && message.message.model !== model.id) ||
+              (message.type === "rate_limit_event" && (message.rate_limit_info.isUsingOverage || message.rate_limit_info.status === "rejected")))
+            throw new Error("Claude subscription or exact model mismatch");'
       ${pkgs.jq}/bin/jq --slurpfile manifest package.json '
         .version = $manifest[0].version | .packages[""] = $manifest[0] |
         .packages |= with_entries(select(.value.dev != true and .value.optional != true)) |
@@ -38,8 +51,11 @@ let
       mkdir -p "$PI_CODING_AGENT_DIR"
       cd "$HOME"
       ${pi}/bin/pi --offline --no-extensions --no-mcp -e "$out/src/index.ts" \
-        --list-models claude-fable-5-2 > models
+        --list-models > models
       grep -E '^claude-bridge +claude-fable-5-2 ' models
+      for family in opus sonnet; do
+        grep -E "^claude-bridge +claude-$family-5-6 +200K " models
+      done
     '';
   };
 in bridge

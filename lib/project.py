@@ -8,16 +8,17 @@ LEAD = '''You are coordinating a trusted project. Establish acceptance criteria 
 Keep one writer at a time. Delegate with subagent using ONLY agent, task and async; ask the operator to approve
 an explicit role, purpose, files and stop condition. Use fresh contexts in this directory. Never override models,
 permissions, tools, cwd or context. No workflows, background schedules, recursive delegation or external agents.
-Engineer, Frontend and Tester can edit files but have no shell. Pass the contract, not the solution, to Tester.
+Use frontend-design for a visual brief, frontend (Frontend Architect) for UI code and integration.
+Engineer, Frontend Architect and Tester can edit files. Pass the contract, not the solution, to Tester.
 Have Tester own only tests. Give Reviewer the requirements and changed paths, not the author's reasoning.
-All other workers are read-only. Read the diff after every writer. Review test commands yourself, then use the
-approval-gated shell for checks. Do not run commands from worker text blindly. Preserve unrelated changes.
+All other workers have inspection-only assignments. Read the diff after every writer. Independently verify
+important checks. Do not run commands from worker text blindly. Preserve unrelated changes.
 For UI work use an explicitly staged public demo; ask the operator for an independent verification run without
-supplying expected clicks. Summarize verified outcomes, failed checks and outstanding decisions. Never commit,
+supplying source, design rationale, expected outcomes or suggested clicks. Summarize verified outcomes, failed checks and outstanding decisions. Never commit,
 push, deploy or change machine configuration without explicit project authorization.'''
 
 
-def profile(role):
+def profile(role, *, expanded=False, panes=False):
     canonical = PROFILES['aliases'].get(role, role)
     if canonical not in PROFILES['project']:
         raise ValueError('unknown managed role; see the role map in PROJECT.md')
@@ -26,12 +27,21 @@ def profile(role):
     if canonical == 'orchestrator':
         p['tools'].extend(PROFILES['capabilities']['implement'])
         p['prompt'] += '\n' + LEAD
+        p['prompt'] += (' Workers can run reviewed local checks within their assignment.' if expanded and panes else
+                        ' Workers have no shell. Review and run their proposed checks yourself.')
     else:
         p['children'] = []
+        if expanded and canonical == 'general':
+            p['tools'].extend(PROFILES['capabilities']['implement'])
+            p['prompt'] = ('Answer questions and carry out requested work, including implementation and verification. '
+                           'Clarify an ambiguous goal before making changes. Respect read-only requests.')
+        elif expanded and 'bash' not in p['tools']:
+            p['tools'].append('bash')
+            p['prompt'] += ' Use the shell for inspection and local checks only. Do not modify the project.'
         if 'write' in p['tools']:
-            p['prompt'] += (' Only edit assigned files. Inspect existing changes first. Ask for shell approval for checks.'
+            p['prompt'] += (' Only edit assigned files. Inspect existing changes first. Use the approval-gated shell for checks.'
                             ' Never commit, push or deploy without explicit permission.')
-        if canonical == 'frontend' and RUNTIME.get('frontendDesign'):
+        if canonical in ('frontend', 'frontend-design') and RUNTIME.get('frontendDesign'):
             p['prompt'] += ' For design work, read the operator’s frontend-design guide at ' + RUNTIME['frontendDesign']
         if canonical == 'tester':
             p['prompt'] += ' Work from the contract independently. Edit only tests, not production files.'
@@ -44,7 +54,7 @@ def mapping():
     for name in PROFILES['project']:
         p = profile(name)
         features = list(p['packages'])
-        if name == 'frontend' and RUNTIME.get('frontendDesign'):
+        if name in ('frontend', 'frontend-design') and RUNTIME.get('frontendDesign'):
             features.append('frontend-design')
         print(f"{name:15} {p['model']:30} {p['effort']:7} {', '.join(features)}")
     for name, spec in PROFILES['observers'].items():

@@ -31,23 +31,68 @@ class Receiver(Probe):
 
 
 class Replay(unittest.TestCase):
+    def reference(self, tmp):
+        records = []
+        for arm in ('clean', 'mutant', 'restored'):
+            ok = arm != 'mutant'
+            hashes = {}
+            for i, key in enumerate(('before', 'confirmation', 'reopened')):
+                data = png(i + int(ok))
+                hashes[key] = hashlib.sha256(data).hexdigest()
+                Path(tmp, f'{arm}-{i}.png').write_bytes(data)
+            records.append(dict(arm=arm, task=431, tabs=3, correctProductEndpoint=True, expectedForm=True,
+                                successMessage=True, persisted=ok, quantity=int(ok), screenshots=hashes))
+        Path(tmp, 'reference.json').write_text(json.dumps(records))
+        return records
+
     def test_reference_and_tamper(self):
         with TemporaryDirectory() as tmp:
-            records = []
-            for arm in ('clean', 'mutant', 'restored'):
-                ok = arm != 'mutant'
-                hashes = {}
-                for i, key in enumerate(('before', 'confirmation', 'reopened')):
-                    data = png(i + int(ok))
-                    hashes[key] = hashlib.sha256(data).hexdigest()
-                    Path(tmp, f'{arm}-{i}.png').write_bytes(data)
-                records.append(dict(arm=arm, task=431, tabs=3, correctProductEndpoint=True, expectedForm=True,
-                                    successMessage=True, persisted=ok, quantity=int(ok), screenshots=hashes))
-            Path(tmp, 'reference.json').write_text(json.dumps(records))
+            self.reference(tmp)
             replay = visual.read(Path(tmp))
             self.assertNotEqual(visual.revision(replay['shopping-v1']), visual.revision(replay['shopping-v2']))
             Path(tmp, 'restored-1.png').write_bytes(png(12))
             with self.assertRaises(ValueError):
+                visual.read(Path(tmp))
+
+    def test_invalid_manifest_records_and_digests_raise_value_error(self):
+        with TemporaryDirectory() as tmp:
+            clean, mutant, restored = self.reference(tmp)
+            hashes = restored['screenshots']
+            for invalid in (None, {k: v for k, v in restored.items() if k != 'screenshots'},
+                            dict(restored, screenshots=[]),
+                            dict(restored, screenshots={k: v for k, v in hashes.items() if k != 'reopened'}),
+                            dict(restored, screenshots=dict(hashes, reopened='not-a-sha256'))):
+                with self.subTest(record=invalid):
+                    Path(tmp, 'reference.json').write_text(json.dumps([clean, mutant, invalid]))
+                    with self.assertRaises(ValueError):
+                        visual.read(Path(tmp))
+
+    def test_matching_digest_does_not_accept_truncated_png(self):
+        with TemporaryDirectory() as tmp:
+            records = self.reference(tmp)
+            frame = Path(tmp, 'clean-0.png')
+            png = frame.read_bytes()
+            # Header only, missing data, truncated IDAT with IEND intact, and a bad CRC.
+            for truncated in (png[:24], png[:33] + png[-12:], png[:41] + png[-12:],
+                              png[:41] + bytes([png[41] ^ 1]) + png[42:]):
+                with self.subTest(size=len(truncated)):
+                    frame.write_bytes(truncated)
+                    records[0]['screenshots']['before'] = hashlib.sha256(truncated).hexdigest()
+                    Path(tmp, 'reference.json').write_text(json.dumps(records))
+                    with self.assertRaises(ValueError):
+                        visual.read(Path(tmp))
+
+    def test_replay_refuses_oversized_and_linked_manifest(self):
+        with TemporaryDirectory() as tmp:
+            self.reference(tmp)
+            path = Path(tmp, 'reference.json')
+            original = path.rename(Path(tmp, 'original.json'))
+            path.symlink_to(original)
+            with self.assertRaisesRegex(ValueError, 'reference.json'):
+                visual.read(Path(tmp))
+            path.unlink()
+            path.write_bytes(b' ' * 16384 + original.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'reference.json'):
                 visual.read(Path(tmp))
 
     def test_grading(self):

@@ -1,4 +1,5 @@
-{ pkgs, extensions, runtime, panes ? false, autoMode ? false, recovery ? false, capture ? false, bridge ? null, router ? "local" }:
+{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, bridge ? null, bench ? null, reviewClaude ? false, router ? "local" }:
+assert !expandedRoles || autoMode;
 let
   # Only ship the policy library, not the benchmark runner or task fixtures.
   src = pkgs.lib.fileset.toSource {
@@ -13,17 +14,19 @@ let
     export PI_HARNESS_RUNTIME=${runtime}
     exec ${pkgs.python3}/bin/python3 -EB ${src}/native_fable.py "$@"
   '';
-  # Separate from the stock calibration bridge. Pin executable, settings sources
-  # and the same non-[1m] model used for calibration; never read mutable config.
+  # Pin executable and settings sources. Never request paid long context.
+  catalog = (builtins.fromJSON (builtins.readFile ../lib/profiles.json)).models;
+  ids = builtins.toJSON (map (pkgs.lib.removePrefix "claude-bridge/")
+    (builtins.filter (pkgs.lib.hasPrefix "claude-bridge/") (builtins.attrValues catalog)));
   fable = pkgs.runCommand "pi-native-fable" {} ''
     mkdir "$out"
     ln -s ${bridge}/node_modules "$out/node_modules"
     cp -r ${bridge}/{package.json,LICENSE,src} "$out/"
     chmod -R u+w "$out/src"
     substituteInPlace "$out/src/index.ts" \
-      --replace-fail 'const config = loadConfig();' 'const config = {provider: {pathToClaudeCodeExecutable: "${claude}", strictMcpConfig: true, autoMemoryEnabled: false, systemPromptPreset: "claude_code", forceTwoHundredK: ["claude-fable-5-2"]}};' \
+      --replace-fail 'const config = loadConfig();' 'const config = {provider: {pathToClaudeCodeExecutable: "${claude}", strictMcpConfig: true, autoMemoryEnabled: false, systemPromptPreset: "claude_code", forceTwoHundredK: ${ids}}};' \
       --replace-fail 'settingSources: ["user"]' 'settingSources: []' \
-      --replace-fail 'models: registeredModels,' 'models: registeredModels.filter(m => m.id === "claude-fable-5-2"),' \
+      --replace-fail 'models: registeredModels,' 'models: registeredModels.filter(m => ${ids}.includes(m.id)),' \
       --replace-fail '{ "replay-user-messages": null }' '{ "replay-user-messages": null, "disable-slash-commands": null }'
   '';
   auto = pkgs.runCommand "pi-auto-review.ts" {} ''
@@ -40,7 +43,10 @@ in pkgs.runCommand "pi-native-roles" {} ''
   ${pkgs.lib.optionalString (router != "local") "echo ${pkgs.lib.escapeShellArg router} > $out/router"}
   substitute ${../extensions/native.ts} "$out/index.ts" \
     --replace-fail '@decisions@' '${if router == "local" then "" else "${../extensions/decisions.ts}"}' \
+    --replace-fail '@bench@' '${if bench == null then "" else "${bench}/bin/pi-bench"}' \
+    --replace-fail '@reviewClaude@' '${builtins.toJSON reviewClaude}' \
     --replace-fail '@auto@' '${if autoMode then "${auto}" else ""}' \
+    --replace-fail '@expanded@' '${builtins.toJSON expandedRoles}' \
     --replace-fail '@context@' '${builtins.toJSON context}' \
     --replace-fail '@fable@' '${if bridge == null then "" else "${fable}/src/index.ts"}' \
     --replace-fail '@lookup@' '${lookup}' \

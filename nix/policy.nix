@@ -1,6 +1,9 @@
 # Native worker definitions and permission files. No separate agent home.
-{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, autoMode ? false, capture ? false, recovery ? false }:
+{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, autoMode ? false, expandedRoles ? false, capture ? false, recovery ? false }:
+assert !expandedRoles || autoMode;
 let
+  # Only a standalone pane runs the native adapter with the complete tool event.
+  workerShell = panes && expandedRoles;
   inherit (pkgs) lib;
   profiles = builtins.fromJSON (builtins.readFile ../lib/profiles.json);
   roles = profiles.roles.orchestrator.children;
@@ -14,7 +17,7 @@ let
     let
       role = profiles.roles.${name};
       writer = builtins.elem "implement" role.capabilities;
-      tools = profiles.capabilities.inspect ++ lib.optionals writer [ "edit" "write" ];
+      tools = profiles.capabilities.inspect ++ lib.optionals writer [ "edit" "write" ] ++ lib.optional workerShell "bash";
       guidance = builtins.elem "guidance" profiles.project.${name};
     in pkgs.writeText "${name}.md" ''
       ---
@@ -39,9 +42,12 @@ let
       ${role.prompt}
       ${if writer then ''
         Work only in the named files in the approved assignment. Stop for missing scope or conflicting edits.
-        Never change policy, credentials, repository metadata or generated artifacts. Do not run commands.
-        Return changed paths and exact proposed test commands for the coordinator to review and run.
-      '' else "Read-only assignment. Report evidence, not changes. Do not request write or shell tools."}
+        Never change policy, credentials, repository metadata or generated artifacts. Return changed paths.
+      '' else "Inspection only. Report evidence, not changes. Do not modify files, including via shell."}
+      ${if workerShell then ''
+        Run relevant local checks through the approval gate. Never commit, publish, deploy or change machine settings.
+        Report failures or unavailable checks; do not work around denials.
+      '' else "Do not run commands. Give the coordinator proposed checks."}
       ${lib.optionalString (name == "tester") "Derive tests independently from the contract. Edit test files only. Do not rely on implementation rationale."}
       ${lib.optionalString (name == "reviewer") "Reproduce or narrow each finding; separate unsupported hypotheses. Do not infer an issue count."}
       ${lib.optionalString guidance "Use ls and read on ${guide}/guides for relevant offline modern-web-guidance documents (e.g. accessibility/accessibility.md). Ask the coordinator for a blind preview review; do not give the reviewer the expected route."}
@@ -81,7 +87,7 @@ let
       destructiveCleanup = "forbid";
     };
   };
-  # Application policy, NOT an OS boundary. Project workers never have a shell.
+  # Application policy, NOT an OS boundary. Shell access still requires a decision.
   # The operator approves delegation to a writer, not each individual file edit.
   permissions = json "team-permissions.json" {
     authorizerChain = lib.optional autoMode "pi-automode";
