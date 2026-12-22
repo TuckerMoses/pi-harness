@@ -123,6 +123,13 @@ in {
     # Core starts workers with a fixed shell path that NixOS does not have.
     substituteInPlace "$out/maestro/surfaces/herdr/herdr-core-surface-provider.ts" \
       --replace-fail '["/bin/bash", ' '["${pkgs.bash}/bin/bash", '
+    # Return a worker's report even when it adds a closing line. See keep-report.js.
+    adapter="$out/node_modules/@nubl/maestro/dist/maestro/adapters/pi"
+    substituteInPlace "$adapter/session.js" \
+      --replace-fail 'return { summary: texts.join("\n"), summarySource: "child" };' \
+        'return { summary: keepReport(entries, i), summarySource: "child" };'
+    cat ${./keep-report.js} >> "$adapter/session.js"
+    grep -qF 'Is your task complete? If it is, call subagent_done now' "$adapter/child/done-nudge.js"
     test -s "$out/pi-extension/subagents/index.ts"
   '';
   # Scripted comparison only. No runtime dependencies outside Pi.

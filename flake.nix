@@ -55,6 +55,7 @@
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.pi-btw}
         export TEST_PI_PKG=${fixturePackages.command}/bin/pi-pkg TEST_PI_PACKAGES=${fixturePackages.tree}
         export TEST_PI_BUILDER=${./nix/pi-packages.mjs} TEST_PI_ROOT=${pi} TEST_NODE=${pkgs.nodejs_24}/bin/node
+        export TEST_HERDR_AGENTS=${extensions.herdr-agents}
         export JOURNEY_LIB=${./lib} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
         export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver
         export TEST_WEB=${extensions.web}/dist/index.js
