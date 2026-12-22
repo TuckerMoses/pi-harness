@@ -129,6 +129,39 @@ def check_models(models):
                     check_breaker(db, model.replace('claude-bridge/', 'claude-code/'))
 
 
+def checked_settings(root):
+    """Pi's settings, or an error with one command that repairs them."""
+    try:
+        settings = json.loads((root / 'settings.json').read_text())
+        retry, compaction = settings.get('retry', {}), settings.get('compaction', {})
+        limits = [compaction, *compaction.get('modelOverrides', {}).values()]
+        wrong = [need for need, ok in {
+            'retry.enabled false': retry.get('enabled') is False,
+            'retry.provider.maxRetries 0': retry.get('provider', {}).get('maxRetries', 0) == 0,
+            'cacheWarming "off"': settings.get('cacheWarming') == 'off',
+            'subagents.disableBuiltins true': settings.get('subagents', {}).get('disableBuiltins') is True,
+            'defaultProjectTrust "never"': settings.get('defaultProjectTrust') == 'never',
+            'whole numbers for reserveTokens': all(type(x.get('reserveTokens', 0)) is int for x in limits),
+        }.items() if not ok]
+        if not wrong:
+            return settings
+        problem = 'needs ' + ', '.join(wrong)
+    except (OSError, ValueError, TypeError, AttributeError):
+        problem = 'is missing or invalid'
+    raise ValueError(f"settings.json {problem}. Correct it, or run `install -b -m 600 {RUNTIME['project']}/settings.json "
+                     '~/.pi/agent/settings.json` (keeps your file as settings.json~). Then /reload')
+
+
+def check_overrides():
+    try:
+        unknown = set(read_overrides()) - set(PROFILES['roles'])
+        if unknown:
+            raise ValueError('unknown role ' + min(unknown))
+    except (OSError, ValueError) as error:
+        raise ValueError(f'Unusable role defaults ({error}). Run `mv -b ~/.pi/agent/role-models.json '
+                         '~/.pi/agent/role-models.json.bad` to use the configured ones. Then /reload') from None
+
+
 def select(request):
     project.clean_workspace()
     root = Path.home() / '.pi/agent'
@@ -136,17 +169,20 @@ def select(request):
         if os.path.lexists(root / name):
             raise ValueError('review unexpected Pi configuration: ' + name)
     for name in ('agents', 'extensions/subagent/config.json', 'extensions/pi-permission-system/config.json'):
-        if (root / name).resolve(strict=True) != (Path(RUNTIME['project']) / name).resolve(strict=True):
-            raise ValueError('wrong managed policy: ' + name)
-    settings = json.loads((root / 'settings.json').read_text())
-    if not (settings.get('retry', {}).get('enabled') is False and settings.get('cacheWarming') == 'off'
-            and settings['retry'].get('provider', {}).get('maxRetries', 0) == 0
-            and settings.get('subagents', {}).get('disableBuiltins') is True
-            and settings.get('defaultProjectTrust') == 'never'):
-        raise ValueError('review settings.json against native settings requirements')
-    if any(key.startswith(('OPENAI_', 'PI_PERMISSION', 'PI_AUTH_', 'PI_API_')) or
-           (key.startswith('PI_SUBAGENT') and not request.get('child')) for key in os.environ):
-        raise ValueError('remove provider or policy environment overrides')
+        try:
+            managed = (root / name).resolve(strict=True) == (Path(RUNTIME['project']) / name).resolve(strict=True)
+        except OSError:
+            managed = False
+        # Activating a configuration moves these links under a running session.
+        if not managed:
+            raise ValueError(f'{name} is not the managed policy this session loaded. After activating a configuration, '
+                             'run /reload. If this repeats, activate the configuration again')
+    settings = checked_settings(root)
+    extra = sorted(key for key in os.environ if key.startswith(('OPENAI_', 'PI_PERMISSION', 'PI_AUTH_', 'PI_API_')) or
+                   (key.startswith('PI_SUBAGENT') and not request.get('child')))
+    if extra:
+        raise ValueError('remove provider or policy environment overrides. Exit Pi and run `unset ' + ' '.join(extra) + '`')
+    check_overrides()
     if request.get('operation') and request.get('child'):
         raise ValueError('worker selections are fixed')
     if request.get('operation') == 'save':
@@ -183,9 +219,9 @@ def select(request):
         raise ValueError('invalid worker selection')
     model = model_id(selection.get('model', profile['model']), request.get('fable'))
     # The bridge's SDK sets its own version in Pi's process on the first Claude request.
-    if model.startswith('claude-bridge/') and any(
-            k.startswith(('ANTHROPIC_', 'CLAUDE_')) and k != 'CLAUDE_AGENT_SDK_VERSION' for k in os.environ):
-        raise ValueError('remove Claude provider environment overrides')
+    extra = sorted(k for k in os.environ if k.startswith(('ANTHROPIC_', 'CLAUDE_')) and k != 'CLAUDE_AGENT_SDK_VERSION')
+    if model.startswith('claude-bridge/') and extra:
+        raise ValueError('remove Claude provider environment overrides. Exit Pi and run `unset ' + ' '.join(extra) + '`')
     profile['model'] = model
     profile['effort'] = selection.get('effort', profile['effort'])
     compaction = settings.get('compaction', {})

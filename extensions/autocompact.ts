@@ -56,6 +56,13 @@ export default function autocompact(pi: ExtensionAPI) {
   pi.on('session_before_compact', ({ preparation }) => {
     // Pi summarizes from this same object.
     if (preparation.previousSummary) preparation.previousSummary = trim(preparation.previousSummary);
+    // In the middle of a turn, Pi summarizes that turn and the history before it in two blind
+    // requests and joins the texts, which can contradict each other. Send one, in order.
+    if (preparation.isSplitTurn) {
+      preparation.messagesToSummarize = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
+      preparation.turnPrefixMessages = [];
+      preparation.isSplitTurn = false;
+    }
   });
 
   // Without a saved limit Pi would fill the whole window. Never replace the operator's.

@@ -267,13 +267,25 @@ export default async function native(pi: ExtensionAPI) {
         return stop(ctx, `This session is ${saved.role}. Resume without --role, then use /role ROLE to switch.`);
       const entry = branch.slice(branch.indexOf(marker) + 1).findLast(e => e.type === 'custom' && e.customType === choiceTag);
       const selection = entry?.type === 'custom' ? entry.data as Selection & {overrides?: Partial<Selection>} : undefined;
-      const missing = !selection?.model || !selection.effort;
+      const missing = !selection?.model || !selection.effort || typeof selection.model !== 'string';
       const migrate = saved.policy !== policy || missing;
       if (migrate && (!canRecover || recoverAs !== saved.role))
         return offer(missing ? 'Missing managed selection; recovery uses role defaults.' : 'Permissions changed.', saved.role);
+      const explicit = Object.keys(pending).length > 0;
       if (provisional) pending = {...selection?.overrides, ...pending};
       // Explicit recovery reassigns the saved role, not its pending classification state.
       await choose(ctx, saved.role, '', missing ? undefined : {model: selection.model, effort: selection.effort}, provisional && !migrate, migrate);
+      // A saved model this build no longer offers must not strand the history. Never substitute
+      // one silently: the next request would send the conversation to a different model.
+      if (canRecover && !missing && !explicit && /model not enabled|Missing catalog model|Unsupported effort/.test(blocked)) {
+        try {
+          const {model, effort} = lookup(ctx, saved.role, '', {}, true);
+          const file = session.getSessionFile()!.replaceAll("'", `'\\''`);
+          stop(ctx, `Saved model ${selection.model} (${selection.effort}) is unavailable. Exit Pi and run ` +
+            `\`pi --session '${file}'${migrate ? ` --role ${saved.role} --adopt-role-for ${session.getSessionId()}` : ''}` +
+            ` --model ${model} --thinking ${effort}\``);
+        } catch { /* The defaults fail too. The first error stands. */ }
+      }
       if (provisional && requested && !blocked && !migrate) await choose(ctx, String(requested));
     } else if (branch.some(e => e.type === 'message')) {
       // Never infer authority from prose, or borrow the role of a sibling branch.
@@ -584,11 +596,24 @@ export default async function native(pi: ExtensionAPI) {
   });
   const auto = '@auto@';
   if (auto && (!child || expanded)) {
+    let refused = '';
     const checkReviewer = (ctx: ExtensionContext, model: string) => {
       if (!active || blocked || ref(ctx.model) !== active.model) throw Error('Inactive role');
       // A worker must keep its own identity and fixed model during preflight.
-      const checked = child ? lookup(ctx, active.role, '', {model: active.model, effort: active.effort}, true) :
-        lookup(ctx, 'general', '', {model, effort: 'low'});
+      let checked: Role;
+      try {
+        checked = child ? lookup(ctx, active.role, '', {model: active.model, effort: active.effort}, true) :
+          lookup(ctx, 'general', '', {model, effort: 'low'});
+        refused = '';
+      } catch (error) {
+        // The review engine refuses without a reason. Tell the operator once what to do.
+        if (refused !== String(error)) {
+          refused = String(error);
+          ctx.ui.notify('Automatic review stopped. ' + refused, 'warning');
+          if (!ctx.hasUI) console.error('Automatic review stopped. ' + refused);
+        }
+        throw error;
+      }
       if (!checked.models.includes(model)) throw Error('Unauthorized reviewer');
       return {role: active.role, worker: child, inspection: !active.tools.includes('write')};
     };

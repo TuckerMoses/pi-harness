@@ -109,6 +109,37 @@ class Autocompact(unittest.TestCase):
         self.assertIn('KEPT_SUMMARY', later)
         self.assertNotIn('src/read-1.ts', later)
 
+    def test_split_turn_gets_one_summary(self):
+        # Pi would summarize the current turn and the history before it separately, then join the two.
+        self.f.pi(prompt='OWNER_DECISION use SQLite')
+        path = Path(self.f.session())
+        self.f.s.jobs = [('read', {'path': 'missing'})]
+        self.f.pi('--session', str(path), '--model', 'astra', prompt='CURRENT_TURN')
+        before = len(self.f.s.requests)
+        self.f.s.answer = 'ONE_SUMMARY'
+
+        async def compact():
+            proc = await asyncio.create_subprocess_exec(
+                RUNTIME['pi'], '--mode', 'rpc', '--session', str(path), cwd=self.f.work,
+                env=dict(HOME=str(self.f.home), TMPDIR=str(self.f.home), PATH=os.environ['PATH'], PI_OFFLINE='1'),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                proc.stdin.write(b'{"type":"compact"}\n')
+                await proc.stdin.drain()
+                while (event := json.loads(await proc.stdout.readline()))['type'] != 'response':
+                    pass
+                self.assertTrue(event['success'], event)
+            finally:
+                proc.terminate()
+                await proc.wait()
+        asyncio.run(asyncio.wait_for(compact(), 30))
+        [request] = self.f.s.requests[before:]
+        text = str(request['messages'])
+        self.assertLess(text.index('OWNER_DECISION'), text.index('CURRENT_TURN'))
+        [saved] = [r for r in map(json.loads, path.read_text().splitlines()) if r['type'] == 'compaction']
+        self.assertTrue(saved['summary'].startswith('ONE_SUMMARY'))
+        self.assertNotIn('split turn', saved['summary'])
+
     def test_role_lookup_uses_model_limit(self):
         # Switching to a model whose own limit is already exceeded must be refused.
         self.f.pi()
