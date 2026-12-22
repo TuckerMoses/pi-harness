@@ -90,6 +90,12 @@ The default `openai` preset keeps Astra/Sol/Luna. With `native.backend = "herdr"
 
 `/role benchmark` uses the current **role defaults**, not a temporary `/model` selection. It requires the mixed preset, `bench.enable` or `browser.enable`. [Scope, spending confirmation, resume and reports](benchmarks/README.md#role-benchmark).
 
+### Model notes and edit counts
+
+`modelNotes` in `lib/profiles.json` holds an optional short note per model name. The note for the model in use is added to the role prompt in direct sessions and Herdr workers, and changes with the model on the next turn. A model without a note gets the plain role prompt. Notes are advice: they do not change tools, permissions or the permission fingerprint. Portable workers do not receive them. Only Sonnet and Sol have one, taken from their vendors' guidance and not yet measured here.
+
+`/role model list` ends with one line per model that has made `edit` or `write` calls: how many were tried, how many failed, and how many of those failures were followed by a successful edit of the same file before the turn ended. Invalid arguments count as a failure. Calls refused by a permission or role, aborted, or cut off by the output limit are not counted. Totals cover direct sessions and Herdr workers, not portable workers. `~/.local/state/pi-harness/edit-counts.sqlite` (0600) stores only model names and numbers. A locked, damaged or unwritable file never stops a turn: writing waits at most 200 ms, unsaved counts are retried while that session runs, and a damaged file stays until you delete it. Models get different work, so compare the rates with care.
+
 ### Session-only models and effort
 
 `pi --role tester --model astra --thinking high` overrides the Tester default for this session. `--model` takes a registry alias (`astra`, `sol`, `luna`, optionally `opus`, `sonnet`, `fable`), model ID or `provider/id`. Omit `--role` for first-request routing. Overrides apply to the direct session only. Workers still have their own fixed defaults.

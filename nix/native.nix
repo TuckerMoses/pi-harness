@@ -11,6 +11,11 @@ let
   context = pkgs.lib.optionalAttrs recovery { recovery = ../extensions/recovery.ts; }
     // pkgs.lib.optionalAttrs capture { capture = ../extensions/capture.ts; }
     // pkgs.lib.optionalAttrs todo { todo = "${extensions.todo}/index.ts"; };
+  # The edit counter, with the registry that names its models and holds their notes.
+  edits = pkgs.lib.fileset.toSource {
+    root = ../.;
+    fileset = pkgs.lib.fileset.unions [ ../extensions/edits.ts ../lib/profiles.json ];
+  };
   claude = pkgs.writeShellScript "pi-fable-child" ''
     export PI_HARNESS_RUNTIME=${runtime}
     exec ${pkgs.python3}/bin/python3 -EB ${src}/native_fable.py "$@"
@@ -61,6 +66,7 @@ in pkgs.runCommand "pi-native-roles" {} ''
       roles = builtins.attrNames profiles.roles;
       catalog = pkgs.lib.filterAttrs (_: id: bridge != null || pkgs.lib.hasPrefix "openai/" id) catalog;
     }}' \
+    --replace-fail '@edits@' '${edits}' \
     --replace-fail '@context@' '${builtins.toJSON context}' \
     --replace-fail '@fable@' '${if bridge == null then "" else "${fable}/src/index.ts"}' \
     --replace-fail '@lookup@' '${lookup}' \

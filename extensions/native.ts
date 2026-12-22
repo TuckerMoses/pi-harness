@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { estimateTokens, getAgentDir, parseArgs, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import permissions from '@permissions@';
+import edits, { editTotals } from '@edits@/extensions/edits.ts';
 const context: {capture?: string; recovery?: string; todo?: string} = JSON.parse('@context@');
 
 const tag = 'pi-harness:role/v1';
@@ -18,6 +19,8 @@ const bench = '@bench@';
 const reviewClaude = '@reviewClaude@' === 'true';
 const choices: {roles: string[]; catalog: Record<string, string>} = JSON.parse('@choices@');
 const models = Object.keys(choices.catalog);
+// Advice for one model, keyed by short name. Never part of a role's tools or permissions.
+const notes: Record<string, string> = JSON.parse(readFileSync('@edits@/lib/profiles.json', 'utf8')).modelNotes ?? {};
 const efforts = ['low', 'medium', 'high', 'xhigh'];
 type Selection = { model: string; effort: ReturnType<ExtensionAPI['getThinkingLevel']> };
 type Role = Selection & { role: string; provisional?: boolean; models: string[]; reserve: number; prompt: string; tools: string[]; children: string[] };
@@ -403,7 +406,7 @@ export default async function native(pi: ExtensionAPI) {
     if (list) return ctx.ui.notify([`Role defaults (${preset}; * override)`, ...Object.keys(roles).map(name =>
       `${name}${overrides[name] ? '*' : ''}: ${roles[name].model} ${roles[name].effort}`),
       `Change: /role model ROLE MODEL EFFORT · ${models.join(', ')} · ${efforts.join(', ')}`,
-      'Undo: /role model reset ROLE'].join('\n'), 'info');
+      'Undo: /role model reset ROLE', ...editTotals(choices.catalog)].join('\n'), 'info');
     const current = active, priorBlock = blocked;
     const id = ctx.sessionManager.getSessionId(), leaf = ctx.sessionManager.getLeafId();
     const unchanged = () => active === current && blocked === priorBlock && idle(ctx) &&
@@ -613,9 +616,11 @@ export default async function native(pi: ExtensionAPI) {
     pi.setActiveTools(active.tools);
     return {action: 'continue'};
   });
-  pi.on('before_agent_start', ({ systemPromptOptions }) => {
-    if (active) systemPromptOptions.sections.managed_role = active.prompt;
+  pi.on('before_agent_start', ({ systemPromptOptions }, ctx) => {
+    const note = notes[models.find(name => choices.catalog[name] === ref(ctx.model)) ?? ''];
+    if (active) systemPromptOptions.sections.managed_role = active.prompt + (note ? '\n' + note : '');
   });
+  edits(pi);
   pi.on('tool_call', (event, ctx) => {
     if (!active?.tools.includes(event.toolName)) return {block: true, reason: 'Outside managed role'};
     if (event.toolName === 'subagent') {
