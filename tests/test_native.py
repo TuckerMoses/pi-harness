@@ -1108,6 +1108,33 @@ export default pi => {
         self.assertEqual(self.s.reviews, [])
         self.assertFalse((self.work / 'unexpected.txt').exists())
 
+    def test_automode_why(self):
+        # Only the owner sees reasons. A failed review is not reported to the agent as a judgment.
+        from test_recovery import Rpc
+        self.s.reviews = [None, '1', dict(decision='block', tier='soft_deny', reason='SOFT_REASON'),
+                          '1', dict(decision='block', tier='hard_deny', reason='HARD\nREASON')]
+        self.s.jobs = [('bash', {'command': f'expr JOB_{i}'}) for i in range(3)]
+
+        async def check():
+            async with Rpc(self, '--role', 'engineer', '--model', 'astra') as pi:
+                await pi.send('prompt', message='/automode why')
+                await pi.prompt('go')
+                await pi.send('prompt', message='/automode why')
+                return [n for n in pi.notes if 'refusals' in n or 'JOB_' in n]
+        empty, listed = asyncio.run(asyncio.wait_for(check(), 40))
+        self.assertIn('No refusals', empty)
+        lines = listed.splitlines()
+        self.assertEqual([line.split(' ', 1)[1] for line in lines[::2]], [f'bash: expr JOB_{i}' for i in range(3)])
+        self.assertIn('failed', lines[1])
+        self.assertEqual(lines[3:6:2], ['  soft_deny: SOFT_REASON', '  hard_deny: HARD REASON'])
+        requests = [r for r in self.s.requests if r['model'] == 'gpt-6.3-astra']
+        failed, soft, hard = [str(r['messages'][-1]['content']) for r in requests[1:]]
+        self.assertIn('gave no verdict', failed)
+        self.assertIn('Do not work around it', soft)
+        self.assertNotIn('no verdict', soft)
+        self.assertIn('safety policy', hard)
+        self.assertNotIn('_REASON', str(requests))
+
     def test_automode_uncovered_model(self):
         # Without permission to send this model's actions to the reviewer, refuse. Deferring would
         # open a dialog that unattended work cannot answer.

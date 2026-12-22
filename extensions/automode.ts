@@ -95,6 +95,9 @@ type Verdict = {kind: 'allow'} | {kind: 'deny'; reason: string};
 // sees the answer. Private files need /automode off, which restores the dialogs.
 const unapproved: Verdict = {kind: 'deny', reason: 'Not approved by automatic review. Do not work around it. ' +
   'Continue without this action, or ask the user in your reply to approve this exact action.'};
+// An interruption, timeout or provider failure is not a judgment, so do not report it as one.
+const noVerdict: Verdict = {kind: 'deny', reason: 'Not approved by automatic review: it gave no verdict (interrupted, timed out or ' +
+  'provider failure). You may repeat this exact action once. If that fails too, continue without it and name it in your reply.'};
 const operatorOnly: Verdict = {kind: 'deny', reason: 'Only the operator can approve this (private conversations, harness ' +
   'configuration or an unverifiable request). Do not work around it. Continue without it, and in your reply name what you need: ' +
   'the operator can do it, or run /automode off to be asked directly.'};
@@ -234,7 +237,17 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
   let enabled = true;
   let generation = 0;
   function invalidate() { generation++; }
-  pi.on('session_start', () => { enabled = true; instructions = ''; invalidate(); });
+  // For the owner only: /automode why. The agent gets no reason to argue with.
+  const refused: string[] = [];
+  function refuse(event: ToolCallEvent, verdict: Verdict, why: string) {
+    const line = (text: string, most: number) => text.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim().slice(0, most);
+    const input = event.input as Record<string, unknown>;
+    refused.push(`${new Date().toTimeString().slice(0, 5)} ${event.toolName}: ` +
+      `${line(String(input.command ?? input.name ?? input.path ?? ''), 160)}\n  ${line(why, 600)}`);
+    if (refused.length > 10) refused.shift();
+    return verdict;
+  }
+  pi.on('session_start', () => { refused.length = 0; enabled = true; instructions = ''; invalidate(); });
   pi.on('session_tree', () => { invalidate(); instructions = ''; });
   pi.on('session_compact', invalidate);
   pi.on('agent_settled', invalidate);
@@ -244,8 +257,9 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
   });
   pi.on('before_agent_start', event => { instructions = loadedContextFromSystemPromptOptions(event.systemPromptOptions); });
   pi.registerCommand('automode', {
-    description: 'Review shell, delegation and outside-path asks with pi-automode (on, off for manual, status)',
+    description: 'Review shell, delegation and outside-path asks with pi-automode (on, off for manual, status, why for recent refusals)',
     async handler(args, ctx) {
+      if (args.trim() === 'why') return ctx.ui.notify(refused.join('\n') || 'No refusals by the reviewer since this session was opened.', 'info');
       if (args.trim() === 'off') { enabled = false; invalidate(); }
       if (args.trim() === 'on') enabled = true;
       ctx.ui.notify(!enabled || !unregister ? 'Manual approvals' : allowed(ctx) ? `Auto review: openai/${model}` :
@@ -278,7 +292,8 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
       call.generation ??= generation;
       call.verdict ??= review(ctx, event, id);
       const verdict = await call.verdict;
-      return call.generation === generation && enabled ? verdict : unapproved;
+      if (call.generation === generation && enabled) return verdict;
+      return verdict.kind === 'allow' ? refuse(event, noVerdict, 'Approved, but the turn or your instructions changed during the review.') : verdict;
     });
   });
   async function review(ctx: ExtensionContext, event: ToolCallEvent, id: string): Promise<Verdict> {
@@ -310,18 +325,23 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
         const decision = await Promise.race([defaultClassifyAction(review as ExtensionContext, config, action, instructions),
           new Promise<never>((_, reject) => limit.addEventListener('abort', () => reject(limit.reason), {once: true}))]);
         if (started !== generation || !enabled || ctx.signal?.aborted || ctx.sessionManager.getSessionId() !== id)
-          return unapproved;
+          return refuse(event, noVerdict, 'No verdict: interrupted, or a new message arrived during the review.');
         for (const attempt of decision.io?.attempts ?? []) {
           const usage = attempt.response?.usage;
           if (usage) pi.appendUsage({kind: 'automode', provider: 'openai', model, usage});
         }
         if (decision.decision === 'allow') {
-          if ((assignment.worker || assignment.inspection) && decision.tier === 'explicit_intent') return unapproved;
+          if ((assignment.worker || assignment.inspection) && decision.tier === 'explicit_intent')
+            return refuse(event, unapproved, 'Needs your approval, which this role or worker cannot carry: ' + decision.reason);
           return {kind: 'allow'};
         }
-        if (decision.tier === 'hard_deny') return {kind: 'deny', reason: 'Blocked by pi-automode safety policy'};
-      } catch { /* Missing/failed review never approves. Keep provider errors private. */ }
-      return unapproved;
+        const why = `${decision.tier}: ${decision.reason}`;
+        if (decision.tier === 'hard_deny') return refuse(event, {kind: 'deny', reason: 'Blocked by pi-automode safety policy'}, why);
+        // Upstream words every failure this way. A verdict always comes with its own reason.
+        return refuse(event, decision.tier === 'none' && /fails closed/.test(decision.reason) ? noVerdict : unapproved, why);
+      } catch (error) { // A missing or failed review never approves. Keep provider errors from the agent.
+        return refuse(event, noVerdict, 'No verdict: ' + error);
+      }
   }
   permissions({...pi, on(name: string, handler: any) {
     if (name !== 'tool_call') return pi.on(name as any, handler);
