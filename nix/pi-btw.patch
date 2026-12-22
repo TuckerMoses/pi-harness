@@ -5,7 +5,7 @@
 @@ -62 +63 @@
 -  { name: "btw:ask", description: "Ask a read-only side question: inherits main-session context but exposes only read/grep/find/ls tools." },
 +  { name: "btw:ask", description: "Ask a tool-free side question with main-session context." },
-@@ -276,27 +277,4 @@
+@@ -276,27 +277,9 @@
 -async function createBtwModelRuntimeOptions(
 -  ctx: ExtensionCommandContext,
 -  model: SessionModel,
@@ -34,27 +34,43 @@
 -    }
 -  }
 +function supported(ctx: ExtensionCommandContext, model: SessionModel) {
++  // A side session borrows the main session's bridge, so only a Claude session can ask Claude.
++  if (model.provider === 'claude-bridge')
++    return ctx.model?.provider === 'claude-bridge' && model.api === 'claude-bridge' && @claude@.includes(model.id) &&
++      ctx.modelRegistry.getProviderAuthStatus(model.provider).source !== 'runtime' &&
++      !Object.keys(process.env).some(k => /^(ANTHROPIC|CLAUDE)_/.test(k) && k !== 'CLAUDE_AGENT_SDK_VERSION');
 +  return model.provider === 'openai' && @models@.includes(model.id) &&
 +    ctx.modelRegistry.isUsingOAuth(model) && !Object.keys(process.env).some(k => k.startsWith('OPENAI_'));
 +}
-@@ -304 +282,9 @@
+@@ -304 +287,17 @@
 -  return { modelRuntime };
 +async function createBtwModelRuntimeOptions(ctx: ExtensionCommandContext, model: SessionModel) {
 +  const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false, modelsPath: null });
++  const claude = model.provider === 'claude-bridge';
++  if (claude) {
++    // Never load a second bridge. The loaded one keeps a separate Claude Code session per Pi session ID.
++    const bridge = ctx.modelRegistry.getRegisteredProviderConfig(model.provider);
++    if (!bridge?.streamSimple) throw Error('BTW requires the managed Claude bridge');
++    modelRuntime.registerProvider(model.provider, bridge);
++    await modelRuntime.refresh({ allowNetwork: false });
++  }
 +  const stock = modelRuntime.getModel(model.provider, model.id);
-+  if (!supported(ctx, model) || !modelRuntime.isUsingOAuth(model.provider) ||
++  if (!supported(ctx, model) || (!claude && !modelRuntime.isUsingOAuth(model.provider)) ||
 +      !stock || stock.api !== model.api || stock.baseUrl !== model.baseUrl)
-+    throw Error('BTW requires a supported OpenAI subscription model');
++    throw Error(`BTW requires a supported ${claude ? 'Claude' : 'OpenAI'} subscription model`);
 +  return { modelRuntime, model: stock, settingsManager: SettingsManager.inMemory({
 +    retry: { enabled: false, provider: { maxRetries: 0 } }, cacheWarming: 'off', subagents: { disableBuiltins: true },
 +  }) };
-@@ -414,3 +400,2 @@
+@@ -313 +312 @@
+-    : message;
++    : message.replace(/^Claude Code process exited with code \d+$/, 'Claude Code stopped without an answer. Check `claude auth status` (Max or Ultra), its version and any unresolved pi-bench trial. No other model was asked.');
+@@ -414,3 +413,2 @@
 -  contextual: ["read", "bash", "edit", "write"],
 -  tangent: ["read", "bash", "edit", "write"],
 -  readonly: ["read", "grep", "find", "ls"],
 +  // Side sessions do not inherit the operator's permission hooks.
 +  contextual: [], tangent: [], readonly: [],
-@@ -437,24 +422,3 @@
+@@ -437,24 +435,13 @@
 -    try {
 -      messages.push(
 -        ...(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages as Message[]).filter(
@@ -82,7 +98,17 @@
 +    // Never fall back to unrelated branches. Use Pi's edited, compacted projection.
 +    messages.push(...(ctx.sessionManager.buildSessionProjection().messages as Message[])
 +      .filter(message => !isVisibleBtwMessage(message)).map(withoutParentToolDeclarations));
-@@ -1405,13 +1369,2 @@
++    // The bridge joins trailing user messages into one prompt. Close the history first, or an
++    // unanswered main request would become part of the side question.
++    const last = messages.findLast(message => (message as { role: string }).role !== 'system');
++    if (sessionModel?.provider === 'claude-bridge' && last && last.role !== 'assistant')
++      messages.push({ role: 'assistant', stopReason: 'stop', timestamp: Date.now(),
++        content: [{ type: 'text', text: '[End of the main session so far. A separate side question follows.]' }],
++        provider: sessionModel.provider, model: sessionModel.id, api: sessionModel.api,
++        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
++          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
++      });
+@@ -1405,13 +1392,2 @@
 -  const message = {
 -    customType: BTW_MESSAGE_TYPE,
 -    content: buildBtwMessageContent(details.question, details.answer),
@@ -98,17 +124,14 @@
 -  pi.sendMessage(message);
 +  // Visible custom entries never enter the main prompt, queue or compaction input.
 +  pi.appendEntry(BTW_MESSAGE_TYPE, details);
-@@ -2366,0 +2320,9 @@
-+    // Side sessions cannot load the Claude bridge, so Claude sessions ask Sol instead.
-+    const claude = ctx.model?.provider === 'claude-bridge';
-+    const main = claude ? ctx.modelRegistry.find('openai', '@fallback@') : ctx.model;
-+    const chosen = btwModelOverride ?? main;
+@@ -2366,0 +2343,6 @@
++    const chosen = btwModelOverride ?? ctx.model;
 +    if (!chosen || !supported(ctx, chosen)) {
-+      return { model: null, source: 'none', configuredOverride: null, fallbackReason: 'BTW requires a supported OpenAI subscription model.' };
++      return { model: null, source: 'none', configuredOverride: null, fallbackReason: chosen?.provider === 'claude-bridge'
++        ? `BTW cannot use ${chosen.id} here. It needs a Claude session without ANTHROPIC_ or CLAUDE_ variables. Undo a saved choice with /btw:model clear.`
++        : 'BTW requires a supported OpenAI subscription model.' };
 +    }
-+    if (claude && !btwModelOverride)
-+      return { model: chosen, source: 'main', configuredOverride: null, fallbackReason: 'Claude sessions send side questions to OpenAI.' };
-@@ -2377,17 +2333 @@
+@@ -2377,17 +2359 @@
 -      const fallbackReason = ctx.model
 -        ? `Configured BTW model ${formatModelRef(btwModelOverride)} has no credentials. Falling back to main model ${formatModelRef(
 -            ctx.model,
@@ -127,7 +150,7 @@
 -        };
 -      }
 +      const fallbackReason = 'BTW model credentials unavailable.';
-@@ -2504,10 +2444,4 @@
+@@ -2504,10 +2470,4 @@
 -    const sources = mode === "readonly" ? [] : await readBtwExtensionSources({
 -      cwd: ctx.cwd,
 -      agentDir,
@@ -142,39 +165,39 @@
 +      throw Error(`This conversation is too large for ${settings.model.id}. Use /btw:tangent, or /compact first.`);
 +    const sources: string[] = [];
 +    const providerSources: string[] = [];
-@@ -2532,2 +2464 @@
+@@ -2532,2 +2492 @@
 -    const workspaceMode = await readBtwWorkspaceMode({ cwd: ctx.cwd, agentDir, projectTrusted: ctx.isProjectTrusted() });
 -    const workspace = workspaceMode === "ssh" ? await createBtwSshWorkspace(pi, ctx, mode === "readonly") : undefined;
 +    const workspace = undefined as BtwSshWorkspace | undefined;
-@@ -2543 +2473,0 @@
+@@ -2543 +2501,0 @@
 -      model: settings.model,
-@@ -2544,0 +2475 @@
+@@ -2544,0 +2503 @@
 +      noTools: 'all',
-@@ -2561,0 +2493 @@
+@@ -2561,0 +2521 @@
 +    account(session, settings.model);
-@@ -2618 +2550,2 @@
+@@ -2618 +2578,2 @@
 -    if (activeBtwSession?.mode === mode) {
 +    if (activeBtwSession?.mode === mode && activeBtwSession.session.model?.id === settings.model.id &&
 +        activeBtwSession.session.thinkingLevel === settings.thinkingLevel) {
-@@ -2963,2 +2896,2 @@
+@@ -2963,2 +2924,2 @@
 -      if (!resolved) {
 -        const message = `Unknown model ${ref.provider}/${ref.id}. Use /login or /models to add it before setting it as the BTW override.`;
 +      if (!resolved || !supported(ctx, resolved)) {
 +        const message = 'Unsupported BTW model.';
-@@ -3425,5 +3358 @@
+@@ -3425,5 +3386 @@
 -    const providerSources = await readBtwProviderExtensionSources({
 -      cwd: ctx.cwd,
 -      agentDir,
 -      projectTrusted: ctx.isProjectTrusted(),
 -    });
 +    const providerSources: string[] = [];
-@@ -3441 +3369,0 @@
+@@ -3441 +3397,0 @@
 -      model,
-@@ -3442,0 +3371 @@
+@@ -3442,0 +3399 @@
 +      noTools: 'all',
-@@ -3447,0 +3377 @@
+@@ -3447,0 +3405 @@
 +    account(session, model);
-@@ -3488,7 +3418,13 @@
+@@ -3488,7 +3446,13 @@
 -  pi.registerMessageRenderer(BTW_MESSAGE_TYPE, (message, { expanded }, theme) => {
 -    const details = message.details as BtwDetails | undefined;
 -    const content = details
@@ -195,12 +218,12 @@
 +  pi.registerEntryRenderer<BtwDetails>(BTW_MESSAGE_TYPE, (entry, { expanded }, theme) => {
 +    const details = entry.data;
 +    const content = details ? buildBtwMessageContent(details.question, details.answer) : '[non-text btw message]';
-@@ -3547,0 +3484,5 @@
+@@ -3547,0 +3512,5 @@
 +  pi.on('model_select', async () => {
 +    lastTurnSystemPrompt = undefined;
 +    await dismissOverlaySession();
 +  });
 +
-@@ -3548,0 +3490,2 @@
+@@ -3548,0 +3518,2 @@
 +    lastTurnSystemPrompt = undefined;
 +    dismissOverlay();

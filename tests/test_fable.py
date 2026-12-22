@@ -214,7 +214,7 @@ class Fable(unittest.TestCase):
 def fixture_cli(binary, native=False):
     binary.parent.mkdir(parents=True, exist_ok=True)
     binary.write_text('#!' + sys.executable + ' -I\nnative=' + str(native) + '''
-import json,os,sys,uuid
+import json,os,re,sys,time,uuid
 from pathlib import Path
 args=sys.argv
 if native:
@@ -246,6 +246,15 @@ for line in sys.stdin:
         send('control_response',response=dict(subtype='success',request_id=req['request_id'],response={}))
     if req['type']!='user':
         continue
+    if native:
+        with Path.home().joinpath('fixture-log').open('a') as log:
+            log.write(json.dumps(dict(args=args[1:],sid=sid,prompt=str(req['message']['content'])))+'\\n')
+        # Claude Code creates its own transcript on a fresh start. The bridge checks that it exists.
+        mirror=Path.home()/'.claude/projects'/re.sub('[^a-zA-Z0-9]','-',os.getcwd())/(sid+'.jsonl')
+        mirror.parent.mkdir(parents=True,exist_ok=True)
+        mirror.touch()
+        if Path.home().joinpath('overage').exists():
+            send('rate_limit_event',rate_limit_info=dict(status='allowed',isUsingOverage=True))
     send('system',subtype='init',tools=[],mcp_servers=[],model=model)
     if native and Path.home().joinpath('stop').exists():
         event=json.loads(Path.home().joinpath('stop').read_text())
@@ -258,6 +267,8 @@ for line in sys.stdin:
                  dict(type='content_block_delta',index=0,delta=dict(type='text_delta',text='fixture')),
                  dict(type='content_block_stop',index=0),
                  dict(type='message_delta',delta=dict(stop_reason='end_turn'),usage=usage),dict(type='message_stop')]:
+        while step['type']=='content_block_stop' and 'MAIN_HOLD' in line and Path.home().joinpath('hold').exists():
+            time.sleep(.02)
         send('stream_event',event=step,parent_tool_use_id=None)
     msg.update(content=[dict(type='text',text='fixture')],stop_reason='end_turn')
     send('assistant',message=msg,parent_tool_use_id=None)

@@ -11,6 +11,8 @@ import unittest
 
 from delegation import Probe
 from profiles import RUNTIME
+from test_fable import fixture_cli
+from test_native import stage
 
 
 class Questions(Probe):
@@ -117,16 +119,177 @@ class Btw(unittest.TestCase):
 
             try:
                 asyncio.run(asyncio.wait_for(run(False), 8))
-                # Only the disposable copy accepts a fake loopback key instead of OAuth.
-                source = ext.read_text()
-                ext.chmod(0o600)
-                ext.write_text(source.replace('ctx.modelRegistry.isUsingOAuth(model)', 'true')
-                               .replace('!modelRuntime.isUsingOAuth(model.provider)', 'false')
-                               .replace('modelsPath: null', 'modelsPath: undefined'))
+                loopback(ext)
+                # A provider that only borrows the bridge's name is refused, not replaced by OpenAI.
+                asyncio.run(asyncio.wait_for(run(False, 'claude-bridge/claude-opus-5-6'), 8))
                 asyncio.run(asyncio.wait_for(run(True), 18))
-                server.history.clear()
-                server.release.clear()
-                asyncio.run(asyncio.wait_for(run(True, 'claude-bridge/claude-opus-5-6'), 18))
             finally:
                 server.release.set()
                 server.shutdown()
+
+    def test_claude_session(self):
+        """The managed bridge with a scripted Claude CLI. The loopback OpenAI provider must stay unused."""
+        with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Questions) as server:
+            server.history = []
+            server.release = threading.Event()
+            server.release.set()
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            home = Path(tmp)
+            work = home / 'project'
+            work.mkdir()
+            agent = stage(home, server.server_port, fable=True)
+            ext = agent / 'extensions/pi-btw/index.ts'
+            shutil.copytree(os.environ['TEST_BTW'], ext.parent)
+            fixture_cli(home / '.local/bin/claude', native=True)
+            log = home / 'main.jsonl'
+
+            def launches():
+                path = home / 'fixture-log'
+                return list(map(json.loads, path.read_text().splitlines())) if path.exists() else []
+
+            def mirror(sid):
+                [path] = (home / '.claude/projects').rglob(sid + '.jsonl')
+                return path.read_text()
+
+            async def main_and_side(pi):
+                (home / 'hold').touch()
+                await pi.send('MAIN_HOLD')
+                await pi.until(lambda: len(launches()) == 1)
+                main = launches()[0]
+                before = mirror(main['sid'])
+                # The side answer arrives while the main answer is still open.
+                await pi.send('/btw SIDE_ONE', streamingBehavior='steer')
+                await pi.until(lambda: pi.notices('Displayed BTW response') or pi.notices('', 'error'))
+                self.assertEqual(pi.notices('', 'error'), [])
+                self.assertEqual(pi.settled(), 0)
+                side = launches()[1]
+                self.assertNotEqual(side['sid'], main['sid'])
+                self.assertIn('SIDE_ONE', side['prompt'])
+                self.assertNotIn('MAIN_HOLD', side['prompt'])  # history, not a second question
+                self.assertIn('MAIN_HOLD', mirror(side['sid']))
+                args = side['args']
+                for flag, value in {'--model': 'claude-opus-5-6', '--tools': '', '--setting-sources': '',
+                                    '--effort': 'high'}.items():
+                    self.assertEqual(args[args.index(flag) + 1], value)
+                self.assertIn('--strict-mcp-config', args)
+                self.assertFalse({'--mcp-config', '--fallback-model', '--fork-session'} & set(args))
+                self.assertEqual(mirror(main['sid']), before)
+                (home / 'hold').unlink()
+                await pi.until(lambda: pi.settled() == 1)
+
+                async def resumes(prompt):
+                    count, done = len(launches()), pi.settled()
+                    await pi.send(prompt)
+                    await pi.until(lambda: pi.settled() == done + 1)
+                    [turn] = launches()[count:]
+                    self.assertEqual(turn['args'][turn['args'].index('--resume') + 1], main['sid'])
+                    self.assertNotIn('--fork-session', turn['args'])
+                    self.assertIn(prompt, turn['prompt'])
+                    self.assertNotIn('SIDE_', turn['prompt'] + mirror(main['sid']))
+
+                await resumes('MAIN_SECOND')
+                await pi.send('/side SIDE_TWO')
+                await pi.until(lambda: len(pi.notices('Displayed BTW response')) == 2)
+                self.assertEqual(launches()[-1]['sid'], side['sid'])
+                await resumes('MAIN_THIRD')
+                saved = [json.loads(p.read_text())['ccSessionId'] for p in (agent / 'claude-bridge/sessions').iterdir()]
+                self.assertCountEqual(saved, [main['sid'], side['sid']])
+
+                for number, (marker, reason) in enumerate([('substitute', 'wrong model'), ('overage', 'paid overage'),
+                                                           ('signed-out', 'claude auth status')], 1):
+                    (home / marker).touch()
+                    await pi.send('/btw:new SIDE_FAILS')
+                    await pi.until(lambda: len(pi.notices('', 'error')) == number)
+                    self.assertIn(reason, pi.notices('', 'error')[-1])
+                    (home / marker).unlink()
+                    await resumes(f'MAIN_AFTER_{number}')
+                await pi.send('/btw:model claude-bridge claude-opus-5-5 claude-bridge')
+                await pi.until(lambda: pi.notices('Unsupported BTW model', 'error'))
+                entries = list(map(json.loads, log.read_text().splitlines()))
+                self.assertEqual([e['model'] for e in entries if e.get('kind') == 'btw'][:2], ['claude-opus-5-6'] * 2)
+                self.assertEqual(server.history, [])
+
+            async def environment(pi):
+                count = len(launches())
+                await pi.send('/btw:new SIDE_ENV')
+                await pi.until(lambda: pi.notices('ANTHROPIC_', 'error'))
+                self.assertEqual((len(launches()), server.history), (count, []))
+
+            async def chosen(pi):
+                count = len(launches())
+                await pi.send('/btw:model claude-bridge claude-sonnet-5-6 claude-bridge')
+                await pi.send('/btw:new SIDE_SONNET')
+                await pi.until(lambda: len(launches()) == count + 1)
+                self.assertEqual((home / 'fixture-model').read_text(), 'claude-sonnet-5-6')
+                await pi.until(lambda: pi.notices('Displayed BTW response'))
+                await pi.send('/btw:model openai gpt-6.2-sol openai-completions')
+                await pi.send('/btw:new SIDE_OPENAI')
+                await pi.until(lambda: server.history)
+                [req] = server.history
+                self.assertEqual(req['model'], 'gpt-6.2-sol')
+                self.assertIn('MAIN_SECOND', str(req))
+                self.assertFalse(req.get('tools'))
+                self.assertEqual(len(launches()), count + 1)
+
+            async def run(check, **env):
+                async with Rpc(home, work, '--session', str(log), '--model', 'opus', '--role', 'reviewer', **env) as pi:
+                    await check(pi)
+
+            try:
+                asyncio.run(asyncio.wait_for(run(main_and_side), 60))
+                asyncio.run(asyncio.wait_for(run(environment, ANTHROPIC_BASE_URL='http://example.invalid'), 20))
+                loopback(ext)
+                asyncio.run(asyncio.wait_for(run(chosen), 30))
+            finally:
+                server.shutdown()
+
+
+def loopback(ext):
+    """Only the disposable copy accepts a fake loopback key instead of OpenAI OAuth."""
+    ext.chmod(0o600)
+    ext.write_text(ext.read_text().replace('ctx.modelRegistry.isUsingOAuth(model)', 'true')
+                   .replace('!modelRuntime.isUsingOAuth(model.provider)', 'false')
+                   .replace('modelsPath: null', 'modelsPath: undefined'))
+
+
+class Rpc:
+    """Pi in RPC mode with every event kept, so a side answer can finish before the main one."""
+    def __init__(self, home, work, *args, **env):
+        self.args, self.work, self.events = args, work, []
+        self.env = dict(HOME=str(home), TMPDIR=str(home), PATH=os.environ['PATH'], PI_OFFLINE='1', **env)
+
+    async def __aenter__(self):
+        self.proc = await asyncio.create_subprocess_exec(
+            RUNTIME['pi'], '--mode', 'rpc', *self.args, cwd=self.work, env=self.env, limit=2 ** 24,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        self.reader = asyncio.create_task(self.read())
+        return self
+
+    async def __aexit__(self, *_):
+        self.proc.stdin.close()
+        if self.proc.returncode is None:
+            self.proc.terminate()
+        await self.proc.wait()
+        await self.reader
+
+    async def read(self):
+        while line := await self.proc.stdout.readline():
+            self.events.append(json.loads(line))
+
+    async def send(self, message, **args):
+        self.proc.stdin.write(json.dumps(dict(type='prompt', message=message, **args)).encode() + b'\n')
+        await self.proc.stdin.drain()
+
+    async def until(self, ready):
+        for _ in range(300):
+            if ready():
+                return
+            await asyncio.sleep(.05)
+        raise AssertionError('timed out after ' + str(self.events[-3:])[:1500])
+
+    def notices(self, text, kind=None):
+        return [e['message'] for e in self.events if e.get('method') == 'notify' and text in e['message'] and
+                kind in (None, e.get('notifyType'))]
+
+    def settled(self):
+        return sum(e['type'] == 'agent_settled' for e in self.events)

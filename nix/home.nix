@@ -97,7 +97,7 @@ in {
       internal = true;
       description = "The added packages as linked into the Pi home. pi-pkg builds this before it switches.";
     };
-    btw.enable = lib.mkEnableOption "load pi-btw for contextual tool-free side threads on OpenAI subscription models";
+    btw.enable = lib.mkEnableOption "load pi-btw for contextual tool-free side threads on the session's own subscription model";
     lowVerbosity = lib.mkEnableOption "concise replies without reducing reasoning effort";
     foldReads = lib.mkEnableOption "fold consecutive successful text inspections in the Pi TUI";
     tidy = lib.mkEnableOption "group calls and fold completed turns with pi-tidy instead of foldReads";

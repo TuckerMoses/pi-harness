@@ -31,7 +31,8 @@ in {
   # and branch history but no child tools, package installs or remote workspaces.
   pi-btw = let
     registry = builtins.fromJSON (builtins.readFile ../lib/profiles.json);
-    models = map (key: pkgs.lib.removePrefix "openai/" registry.models.${key}) [ "astra" "sol" "luna" ];
+    ids = prefix: builtins.toJSON (map (pkgs.lib.removePrefix prefix)
+      (builtins.filter (pkgs.lib.hasPrefix prefix) (builtins.attrValues registry.models)));
   in pkgs.runCommand "pi-btw-0.11.0" {
     src = pkgs.fetchurl {
       url = "https://registry.npmjs.org/pi-btw/-/pi-btw-0.11.0.tgz";
@@ -40,8 +41,8 @@ in {
   } ''
     tar xf "$src" --strip-components=1
     patch -p1 --fuzz=0 < ${./pi-btw.patch}
-    substituteInPlace extensions/btw.ts --replace-fail '@models@' '${builtins.toJSON models}' \
-      --replace-fail '@fallback@' '${pkgs.lib.removePrefix "openai/" registry.models.sol}'
+    substituteInPlace extensions/btw.ts --replace-fail '@models@' '${ids "openai/"}' \
+      --replace-fail '@claude@' '${ids "claude-bridge/"}'
     mkdir "$out"
     cp LICENSE extensions/btw-*.ts "$out/"
     cp extensions/btw.ts "$out/index.ts"
