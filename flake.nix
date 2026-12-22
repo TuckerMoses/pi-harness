@@ -34,6 +34,11 @@
       tasksProject = import ./nix/policy.nix { inherit pkgs extensions; todo = true; };
       tasksRuntime = import ./nix/runtime.nix (runtime // { project = tasksProject; });
       nativeTasks = import ./nix/native.nix { inherit pkgs extensions; todo = true; runtime = tasksRuntime.nativeRuntime; };
+      # Herdr, so the tests can start a real worker; auto review, so they can read what the reviewer gets.
+      memory = { memory = true; recovery = true; autoMode = true; panes = true; };
+      memoryProject = import ./nix/policy.nix (memory // { inherit pkgs extensions; });
+      memoryRuntime = import ./nix/runtime.nix (runtime // { project = memoryProject; panes = true; });
+      nativeMemory = import ./nix/native.nix (memory // { inherit pkgs extensions; runtime = memoryRuntime.nativeRuntime; });
       fixturePackages = import ./nix/pi-packages-fixture.nix {
         inherit pkgs pi;
         extensions = { pi-harness = "${nativeBaseline}"; pi-tidy = "${extensions.pi-tidy}"; };
@@ -52,6 +57,7 @@
         export TEST_DECISIONS=${import ./nix/native.nix { inherit pkgs extensions; runtime = bench.nativeRuntime; router = "gemini"; }}
         export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
         export TEST_TASKS=${nativeTasks} TEST_TASKS_PROJECT=${tasksProject}
+        export TEST_MEMORY=${nativeMemory} TEST_MEMORY_PROJECT=${memoryProject}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.pi-btw}
         export TEST_PI_PKG=${fixturePackages.command}/bin/pi-pkg TEST_PI_PACKAGES=${fixturePackages.tree}
         export TEST_PI_BUILDER=${./nix/pi-packages.mjs} TEST_PI_ROOT=${pi} TEST_NODE=${pkgs.nodejs_24}/bin/node

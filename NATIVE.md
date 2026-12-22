@@ -21,6 +21,7 @@ programs.pi-harness = {
   native.capture = true;            # optional; preview noisy native results
   native.recovery = true;           # optional; current-branch history after compaction
   native.todo = true;               # optional; visible task list (rpiv-todo 2.16.0), /todos, Ctrl+Shift+T collapses it
+  # native.memory = true;           # opt in to notes the agent keeps between sessions
   lowVerbosity = true;              # optional; reasoning effort is independent
   betterRender = true;              # optional; text-only Markdown and code blocks
   tidy = true;                      # optional; group calls and fold settled turns
@@ -167,6 +168,25 @@ Both are opt-in and use private Pi UI interfaces. Test them on Pi upgrades. Neit
 - **Capture** (direct roles with Bash): the ordinary approved `bash` invocation needs no wrapper. Above 16 KiB, show a bounded preview with exit status, first and last text and sampled diagnostics. `output_page` searches the combined streams by literal terms or pages by zero-based UTF-16 offset. A search returns total non-overlapping matches and a continuation when needed. An omitted match is not evidence of success. Shell sequencing can still mask earlier failures. Unranged text `read`, `grep`, `find`, `ls` get the same treatment for the result Pi returned, **not** the entire underlying file. Explicit offset/limit requests, nested tools, denials, aborts, images and direct `!` commands are not filtered.
 - **Storage:** smaller originals are retained in session result details, including in transcript exports. Native Bash spills stay in Pi's private temporary files; the session records the path and digest. Only an unedited receipt on the active branch with the original tool enabled can page it. Missing or changed files fail visibly. Non-private, oversized (>16 MiB), failed or unsupported spills fall back to Pi's normal result, not a fabricated full copy. Treat transcripts and temp files as sensitive. A receipt is not a permanent archive.
 - **Recovery** (direct roles): Pi still compacts normally. Your newest earlier messages, up to 6,000 characters including labels and with no gaps, are projected in order. If older ones do not fit, a note says so and points to `recall`; they are never replayed out of order, and your own messages reach the model unmodified. `recall` searches compacted user and assistant text, inspection results and Bash previews by literal on the current branch. To recover hidden output, find its `output_page` receipt first. No thinking blocks, custom entries, sibling search or context-edited originals. Forked histories can include shared ancestors. The replayed messages can omit an older instruction that still applies, and `recall` can return a revoked one: verify current authority against the [repository record](MEMORY.md).
+
+## Long-term memory
+
+`native.memory = true` lets the agent keep notes between sessions, for example your corrections, decisions and facts the code does not show. It decides by itself what to save. Off by default. No extra model requests and no search index. Turning it on changes the managed policy; your saved sessions [continue](#session-recovery).
+
+- **Files:** `~/.local/state/pi-harness/memory/owner` holds notes for every project, and one directory per repository holds that project's notes, shared by all its worktrees. In your home directory, or outside a repository, there are only owner notes. Each note is one Markdown file with one fact, who said it or where it was observed, a date and optionally how to check it again.
+- **Yours to change:** `/memory` lists the notes and their folders. Edit or delete files as you like; new sessions pick it up. A file that is not a valid note is skipped and counted. A repository that moves gets a new directory, so move its files along.
+- **In the prompt:** one line per note, read at session start and after a compaction, at most 4 KB for both together. A note saved in between is not in that list yet. The agent reads the full text when it needs it. A save that does not fit is refused until notes are merged or deleted. If the files outgrow the limit anyway, the newest are listed and the prompt says how many are missing.
+- **The `memory` tool** works without approval, in direct sessions of every role, including read-only ones. It writes only in those directories and follows no links. If you or another session changed a note, the agent gets the current text instead of overwriting it. The last 50 replaced or deleted versions per directory stay in `trash/`.
+- **Workers** get neither the tool nor the notes.
+- **Automatic review** never receives the list, the note text or the `memory` calls, so a note that claims your approval does not reach it.
+
+What this does not protect against:
+
+- **Wrong or planted notes.** The agent is told to save nothing from web pages or other outside sources, to verify a note before use and never to treat one as an instruction or approval. Nothing enforces that. A bad note reaches every later session until you delete it, so look at `/memory` now and then. The agent can also repeat a note in its own words, in a command or a question to you, and the reviewer sees those.
+- **Secrets.** Common key, token and password formats are refused, and the refusal does not repeat them. Others pass, and the refused call itself stays in the session file. Notes go to the model provider with every request.
+- **Other programs.** Anything that runs as you can read and change the files.
+
+The note format and prompt come from `pi-memory-forge` and the secret patterns from `pi-hermes-memory`, both MIT; `extensions/memory.ts` carries their notice.
 
 ## Adding Pi packages
 
