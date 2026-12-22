@@ -409,10 +409,14 @@ class Recovery(unittest.TestCase):
         self.assertIn('Still general (provisional)', error)
         self.assertEqual((len(self.claude_requests()), f.s.requests), (2, []))
         ask = 'Switch to frontend-design on openai/gpt-6.3-astra?'
+        # The reply is on screen before the turn has ended, and commands are refused until then.
+        (f.agent / 'extensions/settled.ts').write_text(
+            "export default pi => { pi.on('agent_settled', (_, ctx) => ctx.ui.notify('TURN_ENDED', 'info')); };\n")
         expect = self.tui('--session', path)
         expect('general (provisional) · claude-sonnet-5-6')
         expect(ask, b'design it now\r')
         expect('REPLY_5', b'\x1b')
+        expect('TURN_ENDED')
         self.assertEqual((len(self.claude_requests()), f.s.requests), (3, []))
         expect('Role unchanged', b'/role enginer\r')
         expect(ask, b'/role frontend-design\r')
@@ -539,7 +543,7 @@ class Recovery(unittest.TestCase):
 
         def expect(text, send=b''):
             os.write(fd, send)
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 40  # Only reached on failure. Other checks can load the machine.
             while text not in ' '.join(' '.join(screen.display).split()):  # Messages wrap.
                 if time.monotonic() > deadline or proc.poll() is not None:
                     self.fail(f'Expected {text}: ' + '\n'.join(row.rstrip() for row in screen.display))
