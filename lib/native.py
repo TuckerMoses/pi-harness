@@ -180,7 +180,9 @@ def select(request):
         raise ValueError('remove Claude provider environment overrides')
     profile['model'] = model
     profile['effort'] = selection.get('effort', profile['effort'])
-    profile['reserve'] = settings.get('compaction', {}).get('reserveTokens', 16384)
+    compaction = settings.get('compaction', {})
+    override = compaction.get('modelOverrides', {}).get(model, {})
+    profile['reserve'] = override.get('reserveTokens', compaction.get('reserveTokens', 16384))
     profile['models'] = [model, *(data['roles'][role]['model'] for role in profile['children'])]
     if expanded and request.get('child') and CATALOG['luna'] not in profile['models']:
         profile['models'].append(CATALOG['luna'])

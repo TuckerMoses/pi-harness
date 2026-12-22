@@ -24,6 +24,11 @@ let
         --replace-fail 'const GATED_MODELS: Record<string, { from: string; name: string }> = {' 'const GATED_MODELS: Record<string, { from: string; name: string }> = {
           "claude-opus-5-6": { from: "claude-opus-5-5", name: "Claude Opus 5.6" },
           "claude-sonnet-5-6": { from: "claude-sonnet-5-5", name: "Claude Sonnet 5.6" },'
+      # Claude Code serves Opus 4.7+ and Sonnet 5+ at 1M on the bare ID, so the exact
+      # model checks below still hold. forceTwoHundredK takes precedence.
+      substituteInPlace src/models.ts \
+        --replace-fail 'if (MEASURED_ONE_M.has(modelId)) {' 'if (modelId === "claude-opus-5-6" || modelId === "claude-sonnet-5-6") return { cliModelId: modelId, contextWindow: ONE_M_CONTEXT };
+          if (MEASURED_ONE_M.has(modelId)) {'
       substituteInPlace src/index.ts \
         --replace-fail 'for await (const message of sdkQuery) {' 'for await (const message of sdkQuery) {
           if ((message.type === "system" && message.subtype === "init" && message.model !== model.id) ||
@@ -54,7 +59,7 @@ let
         --list-models > models
       grep -E '^claude-bridge +claude-fable-5-2 ' models
       for family in opus sonnet; do
-        grep -E "^claude-bridge +claude-$family-5-6 +200K " models
+        grep -E "^claude-bridge +claude-$family-5-6 +1(\.0)?M " models
       done
     '';
   };

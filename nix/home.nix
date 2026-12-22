@@ -25,6 +25,7 @@ let
     inherit reviewClaude;
     bench = if cfg.bench.enable || cfg.browser.enable || modelPreset == "claude" then bench else null;
   };
+  autocompact = import ./autocompact.nix { inherit pkgs; };
   referenceList = lib.optionalString (references != {}) (''
 
       Read these documents with the read tool when called for by the instructions above:
@@ -136,6 +137,7 @@ in {
       }
       // lib.optionalAttrs cfg.native.enable {
         ".pi/agent/extensions/pi-harness".source = native;
+        ".pi/agent/extensions/autocompact.ts".source = autocompact;
         ".pi/agent/agents".source = "${project}/agents";
         ".pi/agent/extensions/subagent/config.json".source = "${project}/extensions/subagent/config.json";
         ".pi/agent/extensions/pi-permission-system/config.json".source = "${project}/extensions/pi-permission-system/config.json";

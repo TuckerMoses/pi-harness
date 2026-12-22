@@ -38,7 +38,7 @@
         export HOME="$TMPDIR/home" PYTHONPATH=${./lib}
         mkdir -p "$HOME"
         export PI_HARNESS_RUNTIME=${bench.runtime} TEST_BENCH=${bench}/bin/pi-bench TEST_NATIVE=${native} TEST_LOW=${./extensions/low-verbosity.ts}
-        export TEST_FABLE_NATIVE=${native-fable}
+        export TEST_FABLE_NATIVE=${native-fable} TEST_AUTOCOMPACT=${import ./nix/autocompact.nix { inherit pkgs; }}
         export TEST_MIXED=${import ./nix/native.nix { inherit pkgs extensions bridge; panes = true; runtime = mixed.nativeRuntime; bench = mixed; }}
         export TEST_AUTO=${autoNative} TEST_AUTO_PROJECT=${autoProject}
         export TEST_EXPANDED=${expandedNative} TEST_EXPANDED_PROJECT=${expandedProject}

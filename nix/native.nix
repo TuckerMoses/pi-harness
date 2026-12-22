@@ -18,13 +18,14 @@ let
   catalog = (builtins.fromJSON (builtins.readFile ../lib/profiles.json)).models;
   ids = builtins.toJSON (map (pkgs.lib.removePrefix "claude-bridge/")
     (builtins.filter (pkgs.lib.hasPrefix "claude-bridge/") (builtins.attrValues catalog)));
+  small = builtins.toJSON (builtins.filter (id: !pkgs.lib.hasSuffix "-5-6" id) (builtins.fromJSON ids));
   fable = pkgs.runCommand "pi-native-fable" {} ''
     mkdir "$out"
     ln -s ${bridge}/node_modules "$out/node_modules"
     cp -r ${bridge}/{package.json,LICENSE,src} "$out/"
     chmod -R u+w "$out/src"
     substituteInPlace "$out/src/index.ts" \
-      --replace-fail 'const config = loadConfig();' 'const config = {provider: {pathToClaudeCodeExecutable: "${claude}", strictMcpConfig: true, autoMemoryEnabled: false, systemPromptPreset: "claude_code", forceTwoHundredK: ${ids}}};' \
+      --replace-fail 'const config = loadConfig();' 'const config = {provider: {pathToClaudeCodeExecutable: "${claude}", strictMcpConfig: true, autoMemoryEnabled: false, systemPromptPreset: "claude_code", forceTwoHundredK: ${small}}};' \
       --replace-fail 'settingSources: ["user"]' 'settingSources: []' \
       --replace-fail 'models: registeredModels,' 'models: registeredModels.filter(m => ${ids}.includes(m.id)),' \
       --replace-fail '{ "replay-user-messages": null }' '{ "replay-user-messages": null, "disable-slash-commands": null }'
