@@ -43,12 +43,14 @@ let
         const code = (value: unknown) => typeof value === "string" && /^[a-z_]+$/.test(value) ? value.replace(/_/g, " ") : "no reason given";
         if (message.type === "rate_limit_event") {
           const info = message.rate_limit_info;
-          if (!info.isUsingOverage && info.status !== "rejected") return;
+          // Either flag means the request was billed as extra usage.
+          const paid = info.isUsingOverage || info.overageInUse === true;
+          if (!paid && info.status !== "rejected") return;
           // Unix seconds.
           const resets = Number.isFinite(info.resetsAt) ? ", resets " + new Date(info.resetsAt * 1000)
             .toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "";
           const limit = "(" + code(info.rateLimitType) + resets + ")";
-          return info.isUsingOverage ? "Claude stopped: plan limit reached and Claude is using paid overage " + limit
+          return paid ? "Claude stopped: Claude is using paid overage " + limit
             : "Claude stopped: subscription usage limit reached " + limit;
         }
         const served = message.type === "system" && message.subtype === "init" ? message.model

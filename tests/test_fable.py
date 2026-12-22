@@ -175,6 +175,7 @@ class Fable(unittest.TestCase):
              r'usage limit reached \(five hour, resets Dec 23, 2026, 4:26.AM\)'),
             (limit(status='rejected'), r'usage limit reached \(no reason given\)'),
             (limit(status='allowed', isUsingOverage=True, rateLimitType='seven_day'), r'using paid overage \(seven day\)'),
+            (limit(status='allowed', overageInUse=True), r'using paid overage \(no reason given\)'),
             (dict(type='assistant', message=private, error='authentication_failed'), r'reported an error .* \(authentication failed\)'),
             (dict(type='assistant', message=private, error='overloaded'), r'reported an error .* \(service busy\)'),
             (dict(type='assistant', message=private), r'reported an error .* \(no reason given\)'),
