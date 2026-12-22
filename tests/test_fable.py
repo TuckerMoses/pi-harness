@@ -196,6 +196,108 @@ class Fable(unittest.TestCase):
                 self.assertNotIn(b'PRIVATE', proc.stdout + proc.stderr)
         self.assertFalse(fixture.s.requests)
 
+    def test_stopped_request_during_tool(self):
+        import asyncio
+        import test_native
+        from test_recovery import Rpc
+        fixture = test_native.Native('test_native_fable')
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        home = fixture.home
+        fixture_cli(home / '.local/bin/claude', native=True)
+        # Holds each tool until Claude has sent its stop and the bridge has closed that process.
+        (fixture.agent / 'extensions/hold.ts').write_text('''
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+const home = process.env.HOME + '/';
+const gone = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+async function hold(id) {
+  writeFileSync(home + 'running-' + id, '');
+  while (!existsSync(home + 'sent-' + id) || !gone(Number(readFileSync(home + 'sent-' + id, 'utf8'))))
+    await new Promise(done => setTimeout(done, 20));
+  while (existsSync(home + 'keep')) await new Promise(done => setTimeout(done, 20));
+}
+export default function (pi) {
+  pi.on('tool_call', async event => {
+    if (!existsSync(home + 'terminate')) return;
+    await hold(event.toolCallId);
+    return { block: true, reason: 'held', terminate: true };
+  });
+  pi.on('tool_result', async event => { if (!existsSync(home + 'terminate')) await hold(event.toolCallId); });
+}
+''')
+        log = home / 'fixture-steps'
+        private = {'model': '<synthetic>', 'content': [{'type': 'text', 'text': 'PRIVATE owner@example.com'}]}
+        rejected = dict(type='rate_limit_event', rate_limit_info=dict(status='rejected', rateLimitType='five_hour'))
+        stops = [
+            (rejected, 'Claude stopped: subscription usage limit reached (five hour)'),
+            (dict(type='rate_limit_event', rate_limit_info=dict(status='allowed', overageInUse=True)),
+             'Claude stopped: Claude is using paid overage (no reason given)'),
+            (dict(type='assistant', message=private, error='authentication_failed'),
+             'Claude stopped: Claude Code reported an error instead of a reply (authentication failed)'),
+            (dict(type='assistant', message=dict(private, model='claude-opus-5-5')),
+             'Claude stopped: wrong model. Requested claude-fable-5-2, got claude-opus-5-5'),
+        ]
+
+        async def turn(rpc, during=None):
+            """One owner prompt: assistant messages, tool results, and what Claude Code was started for."""
+            log.write_text('')
+            rpc.proc.stdin.write(b'{"type":"prompt","message":"continue"}\n')
+            replies, results = [], 0
+            while line := await rpc.proc.stdout.readline():
+                self.assertNotIn(b'PRIVATE', line)
+                event = json.loads(line)
+                if event['type'] == 'tool_execution_start' and during:
+                    await during(rpc)
+                if event['type'] == 'message_end' and event['message']['role'] == 'assistant':
+                    replies.append((event['message']['stopReason'], event['message'].get('errorMessage')))
+                results += event['type'] == 'message_end' and event['message']['role'] == 'toolResult'
+                if event['type'] == 'agent_settled':
+                    return replies, results, log.read_text().split()
+            self.fail('Pi exited')
+
+        async def abort(rpc):
+            # Only once the stop has reached the bridge, while the tool still runs.
+            while not (sent := list(home.glob('sent-*'))):
+                await asyncio.sleep(0.02)
+            while Path('/proc', sent[0].read_text()).exists():
+                await asyncio.sleep(0.02)
+            rpc.proc.stdin.write(b'{"type":"abort"}\n')
+            await rpc.proc.stdin.drain()
+            await asyncio.sleep(0.3)
+            (home / 'keep').unlink()
+
+        def arm(event, tools=1):
+            for old in [*home.glob('sent-*'), *home.glob('running-*')]:
+                old.unlink()
+            (home / 'hold-tools').write_text(json.dumps(dict(tools=tools, stop=event)))
+
+        async def check():
+            once, normal = ['launch', 'request'], ([('stop', None)], 0, ['launch', 'request'])
+            async with Rpc(fixture, '--role', 'reviewer', '--model', 'fable') as rpc:
+                for tools, (event, message) in [*((1, stop) for stop in stops), (2, stops[0])]:
+                    with self.subTest(message=message, tools=tools):
+                        arm(event, tools)
+                        self.assertEqual(await turn(rpc), ([('toolUse', None), ('error', message)], tools, once))
+                        self.assertEqual(await turn(rpc), normal)
+                with self.subTest('the next prompt is checked again'):
+                    (home / 'stop').write_text(json.dumps(rejected))
+                    self.assertEqual(await turn(rpc), ([('error', stops[0][1])], 0, once))
+                    (home / 'stop').unlink()
+                with self.subTest('no result comes back'):
+                    (home / 'terminate').touch()
+                    arm(rejected)
+                    self.assertEqual(await turn(rpc), ([('toolUse', None)], 1, once))
+                    (home / 'terminate').unlink()
+                    self.assertEqual(await turn(rpc), normal)
+                with self.subTest('owner aborts'):
+                    (home / 'keep').touch()
+                    arm(rejected)
+                    self.assertEqual(await turn(rpc, abort),
+                                     ([('toolUse', None), ('aborted', 'This operation was aborted')], 1, once))
+                    self.assertEqual(await turn(rpc), normal)
+        asyncio.run(asyncio.wait_for(check(), 90))
+        self.assertFalse(fixture.s.requests)
+
     def test_real_bridge_fake_cli(self):
         # No credentials or real Claude process: SDK initialization and one scripted streaming turn.
         with TemporaryDirectory() as tmp:
@@ -217,6 +319,8 @@ def fixture_cli(binary, native=False):
 import json,os,re,sys,time,uuid
 from pathlib import Path
 args=sys.argv
+def log(what):
+    with Path.home().joinpath('fixture-steps').open('a') as out: out.write(what+'\\n')
 if native:
     if args[1:] == ['--version']:
         print('2.1.354')
@@ -232,14 +336,33 @@ if native:
     assert args[args.index('--model')+1] in ('claude-fable-5-2','claude-opus-5-6','claude-sonnet-5-6')
     Path.home().joinpath('fixture-model').write_text(args[args.index('--model')+1])
     Path.home().joinpath('fixture-launch').write_text(args[args.index('--effort')+1])
+    log('launch')
 else:
     assert '--permission-mode' not in args and '--safe-mode' in args and '--no-session-persistence' in args
 assert args[args.index('--tools')+1] == args[args.index('--setting-sources')+1] == ''
 sid=args[args.index('--session-id' if '--session-id' in args else '--resume')+1]
 model=args[args.index('--model')+1]
 if Path.home().joinpath('substitute').exists(): model='claude-opus-5-5'
+# Like the real CLI, keep the transcript that the bridge continues from in a later prompt.
+rows,kept=[],None
+if native:
+    kept=Path.home()/'.claude/projects'/re.sub('[^a-zA-Z0-9]','-',os.getcwd())/(sid+'.jsonl')
+    kept.parent.mkdir(parents=True,exist_ok=True)
+    old=kept.with_name(args[args.index('--resume')+1]+'.jsonl') if '--resume' in args else kept
+    rows=[json.loads(line) for line in old.read_text().splitlines()] if old.exists() else []
+    if '--fork-session' in args:
+        cut=[row.get('uuid') for row in rows].index(args[args.index('--resume-session-at')+1])
+        rows=[dict(row,sessionId=sid) for row in rows[:cut+1]]
+        kept.write_text(''.join(json.dumps(row)+'\\n' for row in rows))
+def keep(kind,ident,message):
+    if not native: return
+    parent=next((row['uuid'] for row in reversed(rows) if row.get('uuid')),None)
+    rows.append(dict(type=kind,uuid=ident,parentUuid=parent,sessionId=sid,cwd=os.getcwd(),message=message))
+    with kept.open('a') as out: out.write(json.dumps(rows[-1])+'\\n')
 def send(kind,**kwargs):
-    print(json.dumps(dict(type=kind,session_id=sid,uuid=str(uuid.uuid4()),**kwargs)),flush=True)
+    ident=str(uuid.uuid4())
+    if kind=='assistant' and kwargs['message']['model']==model: keep(kind,ident,kwargs['message'])
+    print(json.dumps(dict(type=kind,session_id=sid,uuid=ident,**kwargs)),flush=True)
 for line in sys.stdin:
     req=json.loads(line)
     if req['type']=='control_request':
@@ -247,15 +370,35 @@ for line in sys.stdin:
     if req['type']!='user':
         continue
     if native:
-        with Path.home().joinpath('fixture-log').open('a') as log:
-            log.write(json.dumps(dict(args=args[1:],sid=sid,prompt=str(req['message']['content'])))+'\\n')
-        # Claude Code creates its own transcript on a fresh start. The bridge checks that it exists.
-        mirror=Path.home()/'.claude/projects'/re.sub('[^a-zA-Z0-9]','-',os.getcwd())/(sid+'.jsonl')
-        mirror.parent.mkdir(parents=True,exist_ok=True)
-        mirror.touch()
+        log('request')
+        keep('user',req['uuid'],req['message'])
+        with Path.home().joinpath('fixture-log').open('a') as out:
+            out.write(json.dumps(dict(args=args[1:],sid=sid,prompt=str(req['message']['content'])))+'\\n')
         if Path.home().joinpath('overage').exists():
             send('rate_limit_event',rate_limit_info=dict(status='allowed',isUsingOverage=True))
     send('system',subtype='init',tools=[],mcp_servers=[],model=model)
+    if native and Path.home().joinpath('hold-tools').exists():
+        # Call harmless tools, wait until Pi runs them all, then send the stop. Once only.
+        hold=json.loads(Path.home().joinpath('hold-tools').read_text())
+        Path.home().joinpath('hold-tools').unlink()
+        calls=[dict(type='tool_use',id='toolu_'+uuid.uuid4().hex,name='mcp__custom-tools__ls',input={}) for _ in range(hold['tools'])]
+        usage=dict(input_tokens=1,output_tokens=10,cache_creation_input_tokens=0,cache_read_input_tokens=0)
+        msg=dict(id='msg_'+uuid.uuid4().hex,type='message',role='assistant',model=model,content=[],stop_reason=None,usage=usage)
+        def step(**event): send('stream_event',event=event,parent_tool_use_id=None)
+        step(type='message_start',message=msg)
+        for i,call in enumerate(calls):
+            step(type='content_block_start',index=i,content_block=call)
+            send('assistant',message=dict(msg,content=[call]),parent_tool_use_id=None)
+            step(type='content_block_stop',index=i)
+        step(type='message_delta',delta=dict(stop_reason='tool_use'),usage=usage)
+        step(type='message_stop')
+        while not all(Path.home().joinpath('running-'+call['id']).exists() for call in calls): time.sleep(0.02)
+        send(hold['stop'].pop('type'),**hold['stop'])
+        for call in calls:
+            part=Path.home().joinpath('part-'+call['id'])
+            part.write_text(str(os.getpid()))
+            part.rename(Path.home().joinpath('sent-'+call['id']))
+        continue
     if native and Path.home().joinpath('stop').exists():
         event=json.loads(Path.home().joinpath('stop').read_text())
         send(event.pop('type'),**event)

@@ -33,7 +33,29 @@ let
         --replace-fail 'import { bundledClaudeExecutable,' 'import { stopReason, bundledClaudeExecutable,' \
         --replace-fail 'for await (const message of sdkQuery) {' 'for await (const message of sdkQuery) {
           const stopped = stopReason(message, model.id);
-          if (stopped) throw new Error(stopped);'
+          if (stopped) { holdStop(sdkQuery, stopped); throw new Error(stopped); }'
+      # A stop while pi runs a tool has no open stream to end. Hold it until that tool's result
+      # comes back; without it the bridge would answer the result with a new Claude request.
+      # agent_start drops one whose result never came, so it cannot reach the next prompt.
+      substituteInPlace src/index.ts \
+        --replace-fail 'const rejectedToolCalls = new Map<' 'const heldStops = new Map<string | null, { toolCallIds: string[]; error: string }>();
+      function holdStop(sdkQuery: unknown, error: string): void {
+        // Aborted, discarded and one-off summary queries are not in this set.
+        for (const c of activeQueryContexts) {
+          if (c.activeQuery === sdkQuery && !c.currentPiStream) heldStops.set(c.piSessionId, { toolCallIds: [...c.turnToolCallIds], error });
+        }
+      }
+      const rejectedToolCalls = new Map<' \
+        --replace-fail 'const rejected = rejectedToolCalls.get(options?.sessionId ?? null);' 'const held = heldStops.get(options?.sessionId ?? null);
+          if (held && extractAllToolResults(context).some((r) => held.toolCallIds.includes(r.toolCallId))) {
+            heldStops.delete(options?.sessionId ?? null);
+            if (!options?.signal?.aborted) return failBeforeQuery(new Error(held.error));
+          }
+          const rejected = rejectedToolCalls.get(options?.sessionId ?? null);' \
+        --replace-fail 'rejectedToolCalls.delete(ctx.sessionManager.getSessionId());' 'rejectedToolCalls.delete(ctx.sessionManager.getSessionId());
+          heldStops.delete(ctx.sessionManager.getSessionId());' \
+        --replace-fail 'closeSessionQueries(ctx.sessionManager.getSessionId());' 'closeSessionQueries(ctx.sessionManager.getSessionId());
+          heldStops.delete(ctx.sessionManager.getSessionId());'
       # Only fixed wording, model IDs and the SDK's own reason codes: Claude's text can name the
       # account. No phrase here may match Pi's list of errors to retry.
       cat >> src/cc-child.ts <<'EOF'
