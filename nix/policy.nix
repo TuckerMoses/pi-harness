@@ -1,5 +1,5 @@
 # Native worker definitions and permission files. No separate agent home.
-{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, autoMode ? false, expandedRoles ? false, capture ? false, recovery ? false, todo ? false }:
+{ pkgs, extensions, references ? {}, frontendDesign ? null, panes ? false, autoMode ? false, expandedRoles ? false, capture ? false, recovery ? false, todo ? false, web ? null }:
 assert !expandedRoles || autoMode;
 let
   # Only a standalone pane runs the native adapter with the complete tool event.
@@ -9,11 +9,14 @@ let
   roles = profiles.roles.orchestrator.children;
   permission = "${extensions.permissions}/src/index.ts";
   guide = "${extensions.guidance}/skills/modern-web-guidance";
+  online = profiles.packages.web;
   agent = name:
     let
       role = profiles.roles.${name};
       writer = builtins.elem "implement" role.capabilities;
-      tools = profiles.capabilities.inspect ++ lib.optionals writer [ "edit" "write" ] ++ lib.optional workerShell "bash";
+      searcher = web != null && builtins.elem name online.roles;
+      tools = profiles.capabilities.inspect ++ lib.optionals writer [ "edit" "write" ] ++ lib.optional workerShell "bash"
+        ++ lib.optionals searcher online.tools;
       guidance = builtins.elem "guidance" profiles.project.${name};
     in pkgs.writeText "${name}.md" ''
       ---
@@ -27,7 +30,7 @@ let
         session-mode: standalone
         interactive: true
         system-prompt: append
-      ''}extensions: ${permission}
+      ''}extensions: ${permission}${lib.optionalString (searcher && !panes) ", ${web}/index.ts"}
       inheritProjectContext: true
       inheritGlobalContext: true
       inheritSkills: false
@@ -44,6 +47,7 @@ let
         Run relevant local checks through the approval gate. Never commit, publish, deploy or change machine settings.
         Report failures or unavailable checks; do not work around denials.
       '' else "Do not run commands. Give the coordinator proposed checks."}
+      ${lib.optionalString searcher online.prompt}
       ${lib.optionalString (name == "tester") "Derive tests independently from the contract. Edit test files only. Do not rely on implementation rationale."}
       ${lib.optionalString (name == "reviewer") "Reproduce or narrow each finding; separate unsupported hypotheses. Do not infer an issue count."}
       ${lib.optionalString guidance "Use ls and read on ${guide}/guides for relevant offline modern-web-guidance documents (e.g. accessibility/accessibility.md). Ask the coordinator for a blind preview review; do not give the reviewer the expected route."}
@@ -126,6 +130,8 @@ let
     } // lib.optionalAttrs capture { output_page = "allow"; }
       // lib.optionalAttrs recovery { recall = "allow"; }
       // lib.optionalAttrs todo { todo = "allow"; }
+      # Only the Researcher has these tools. native.ts leaves them out of other roles' fingerprints.
+      // lib.optionalAttrs (web != null) (lib.genAttrs online.tools (_: "allow"))
       // lib.optionalAttrs panes {
       subagent_done = "allow";
       caller_ping = "allow";

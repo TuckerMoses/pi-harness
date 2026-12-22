@@ -191,7 +191,8 @@ def select(request):
         return defaults(request.get('fable'), request.get('panes'), request.get('change'))
     data = defaults(request.get('fable'), request.get('panes'))
     expanded = request.get('expanded') is True
-    profile = project.profile(request['role'] or route(request['text']), expanded=expanded, panes=request.get('panes'))
+    profile = project.profile(request['role'] or route(request['text']), expanded=expanded, panes=request.get('panes'),
+                              web=request.get('web') is True)
     if request.get('child'):
         if profile['role'] not in project.profile('lead')['children']:
             raise ValueError('unknown pane worker')

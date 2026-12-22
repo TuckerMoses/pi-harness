@@ -34,6 +34,16 @@
       tasksProject = import ./nix/policy.nix { inherit pkgs extensions; todo = true; };
       tasksRuntime = import ./nix/runtime.nix (runtime // { project = tasksProject; });
       nativeTasks = import ./nix/native.nix { inherit pkgs extensions; todo = true; runtime = tasksRuntime.nativeRuntime; };
+      # The Researcher's web tools. Only this fixture may read one loopback address.
+      web = provider: import ./nix/web.nix { inherit pkgs extensions provider; };
+      fixtureWeb = import ./nix/web.nix { inherit pkgs extensions; provider = "exa"; loopback = [ "127.0.0.2/32" ]; };
+      research = panes: let
+        project = import ./nix/policy.nix { inherit pkgs extensions panes; web = fixtureWeb; };
+        native = import ./nix/native.nix {
+          inherit pkgs extensions panes; web = fixtureWeb;
+          runtime = (import ./nix/runtime.nix (runtime // { inherit project panes; })).nativeRuntime;
+        };
+      in "${native}:${project}";
       fixturePackages = import ./nix/pi-packages-fixture.nix {
         inherit pkgs pi;
         extensions = { pi-harness = "${nativeBaseline}"; pi-tidy = "${extensions.pi-tidy}"; };
@@ -51,6 +61,8 @@
         export TEST_EXPANDED=${expandedNative} TEST_EXPANDED_PROJECT=${expandedProject}
         export TEST_DECISIONS=${import ./nix/native.nix { inherit pkgs extensions; runtime = bench.nativeRuntime; router = "gemini"; }}
         export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
+        export TEST_RESEARCH=${research false} TEST_RESEARCH_PANES=${research true}
+        export TEST_WEB_FIXTURE=${fixtureWeb} TEST_WEB_EXA=${web "exa"} TEST_WEB_OPENAI=${web "openai"}
         export TEST_TASKS=${nativeTasks} TEST_TASKS_PROJECT=${tasksProject}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.pi-btw}
         export TEST_PI_PKG=${fixturePackages.command}/bin/pi-pkg TEST_PI_PACKAGES=${fixturePackages.tree}

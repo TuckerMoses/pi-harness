@@ -16,6 +16,7 @@ const choiceTag = 'pi-harness:selection/v1';
 const bridge = '@fable@';
 const decisions = '@decisions@';
 const bench = '@bench@';
+const web: {provider: string; roles: string[]; tools: string[]} | null = JSON.parse('@webRules@');
 const reviewClaude = '@reviewClaude@' === 'true';
 const choices: {roles: string[]; catalog: Record<string, string>} = JSON.parse('@choices@');
 const models = Object.keys(choices.catalog);
@@ -47,12 +48,21 @@ export default async function native(pi: ExtensionAPI) {
   const expanded = '@expanded@' === 'true';
   // Fingerprint what a session may do, not the build: an upgrade that leaves permissions
   // alone resumes by itself. Raise the number if the *meaning* of this input changes.
-  let policy = '';
+  let policy = '', online = ''; // Online: for the roles that can use the web.
   try {
-    const rules = readFileSync(join(getAgentDir(), 'extensions/pi-permission-system/config.json'), 'utf8');
-    policy = createHash('sha256').update(JSON.stringify(
-      [2, '@grants@', panes, expanded, reviewClaude, rules])).digest('hex');
+    let rules = readFileSync(join(getAgentDir(), 'extensions/pi-permission-system/config.json'), 'utf8');
+    const digest = (...extra: string[]) => createHash('sha256').update(JSON.stringify(
+      [2, '@grants@', panes, expanded, reviewClaude, rules, ...extra])).digest('hex');
+    if (web) {
+      online = digest(web.provider);
+      // Other roles cannot call these tools, so the option changes nothing for their sessions.
+      const shared = JSON.parse(rules);
+      for (const name of web.tools) delete shared.permission[name];
+      rules = JSON.stringify(shared);
+    }
+    policy = digest();
   } catch { /* policyRequest blocks every role without it. */ }
+  const policyFor = (role: string) => web?.roles.includes(role) ? online : policy;
   const child = panes && !!process.env.PI_HERDR_AGENTS_SESSION;
   // Credentials are process-scoped, unlike a requested starting model. Remember
   // the rejection, never the credential, across new/switch/tree and recovery.
@@ -61,6 +71,7 @@ export default async function native(pi: ExtensionAPI) {
   let active: Role | undefined;
   let blocked = '';
   let loaded = false;
+  let connected = false;
   let startup: any;
   let applying = false;
   let engine = 'unavailable';
@@ -115,7 +126,7 @@ export default async function native(pi: ExtensionAPI) {
     if (!ready) throw Error('Permission extension unavailable');
     if (!policy) throw Error('Permission configuration unavailable');
     const result = JSON.parse(execFileSync('@lookup@', [], {
-      cwd: ctx.cwd, input: JSON.stringify({...request, panes, child, expanded, fable: !!bridge}), encoding: 'utf8', timeout: 5000,
+      cwd: ctx.cwd, input: JSON.stringify({...request, panes, child, expanded, web: !!web, fable: !!bridge}), encoding: 'utf8', timeout: 5000,
     }));
     if (result.error) throw Error(result.error);
     return result;
@@ -203,13 +214,17 @@ export default async function native(pi: ExtensionAPI) {
         if (context.todo) spec.tools.push('todo');
       }
       if (spec.role === 'orchestrator' && !solo) await delegation(ctx);
+      if (web?.roles.includes(spec.role) && !connected) {
+        await (await import('@web@')).default(pi);
+        connected = true;
+      }
       const names = usable(spec);
       pi.setActiveTools(names);
       const actual = pi.getActiveTools();
       if (actual.some(name => !names.includes(name)) || spec.tools.some(name =>
         !actual.includes(name) && name !== 'bg_wait'))
         throw Error('Unavailable or unexpected tools: ' + actual.join(', '));
-      if (!saved || migrate) pi.appendEntry(tag, {role: spec.role, requested: role, policy, cwd: ctx.cwd, child, provisional});
+      if (!saved || migrate) pi.appendEntry(tag, {role: spec.role, requested: role, policy: policyFor(spec.role), cwd: ctx.cwd, child, provisional});
       recoveryHint = '';
       remember(ctx, spec, migrate || saved?.model !== spec.model || saved?.effort !== spec.effort ||
         (provisional && Object.keys(pending).length > 0));
@@ -327,7 +342,7 @@ export default async function native(pi: ExtensionAPI) {
       const entry = branch.slice(branch.indexOf(marker) + 1).findLast(e => e.type === 'custom' && e.customType === choiceTag);
       const selection = entry?.type === 'custom' ? entry.data as Selection & {overrides?: Partial<Selection>} : undefined;
       const missing = !selection?.model || !selection.effort || typeof selection.model !== 'string';
-      const migrate = saved.policy !== policy || missing;
+      const migrate = saved.policy !== policyFor(saved.role) || missing;
       // Only the rules changed: the owner's own session continues in its role under the current
       // rules, checked again below. A worker keeps the rules it was started with.
       const updated = migrate && !missing && canRecover && !recoverAs;
