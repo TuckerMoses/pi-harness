@@ -137,7 +137,9 @@ let
       // lib.optionalAttrs panes {
       subagent_done = "allow";
       caller_ping = "allow";
-    };
+    }
+      # Only the Lead has these, for its own workers. Resuming one asks as "subagent".
+      // lib.optionalAttrs panes (lib.genAttrs profiles.workerControls (_: "allow"));
   };
 in pkgs.runCommand "pi-native-policy" {} ''
   mkdir -p "$out/agents" "$out/extensions/subagent" "$out/extensions/pi-permission-system"

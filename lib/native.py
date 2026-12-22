@@ -209,6 +209,10 @@ def select(request):
             names = [k for k, v in CATALOG.items() if request.get('fable') or v.startswith('openai/')]
             profile['prompt'] += (' Workers start on their role defaults. When an assignment clearly needs more or less, '
                                   f"set model ({', '.join(names)}) and thinking ({', '.join(EFFORTS)}) for that launch.")
+            profile['tools'] += PROFILES['workerControls']
+            profile['prompt'] += (' subagents_list shows your workers, and subagent_interrupt pauses one. To continue a paused '
+                                  'worker, or one that ended or lost its process, call subagent with resume set to its ID, '
+                                  'after subagent_cancel if it is still running, paused or idle.')
     if profile['role'] in ('frontend', 'frontend-design'):
         profile['prompt'] += ' Read the offline modern web guide when relevant: ' + RUNTIME['extensions']['guidance']
     # A session choice never changes the role, its packages or any role's default. The

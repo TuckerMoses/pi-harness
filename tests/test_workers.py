@@ -1,0 +1,800 @@
+"""The Lead lists, pauses, ends and resumes its own Herdr workers, and an interruption loses no report.
+
+Real: Pi in a terminal for the Lead and for every worker, the pinned package and the generated policy.
+Simulated: Herdr Core, by a small local server that runs each command in its own terminal, and the models.
+"""
+import asyncio
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import shutil
+import signal
+import socketserver
+import struct
+import subprocess
+import termios
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import pyte
+import test_native
+from delegation import Probe
+from profiles import RUNTIME
+from test_btw import Rpc
+
+CONTROL = {'subagents_list', 'subagent_interrupt', 'subagent_cancel'}
+METHODS = ['terminal.' + name for name in ('run', 'get', 'list', 'keys', 'kill', 'rm', 'read')]
+
+
+def wait(check, what, seconds=40):  # Only reached on failure. Other checks can load the machine.
+    deadline = time.monotonic() + seconds
+    while not (result := check()):
+        if time.monotonic() > deadline:
+            raise AssertionError('timed out: ' + (what() if callable(what) else what))
+        time.sleep(.05)
+    return result
+
+
+class Terminal:
+    def __init__(self, argv, cwd, env):
+        self.screen = pyte.Screen(160, 60)
+        stream = pyte.ByteStream(self.screen)
+        self.fd, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 60, 160, 0, 0))
+        self.proc = subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True, stdin=slave, stdout=slave, stderr=slave)
+        os.close(slave)
+
+        def read():
+            while True:
+                try:
+                    data = os.read(self.fd, 65536)
+                except OSError:
+                    return
+                if not data:
+                    return
+                if b'\033[?u' in data:
+                    self.send(b'\033[?0u')
+                stream.feed(data)
+        self.reader = threading.Thread(target=read, daemon=True)
+        self.reader.start()
+
+    def send(self, data):
+        os.write(self.fd, data)
+
+    def text(self):
+        return ' '.join(' '.join(self.screen.display).split())
+
+    def expect(self, text):
+        wait(lambda: text in self.text(), lambda: f'{text} in ' + '\n'.join(row.rstrip() for row in self.screen.display))
+
+    def kill(self):
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.proc.wait(10)
+
+
+class Core(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """Herdr Core's terminal calls, as the pinned package uses them."""
+    daemon_threads = True
+
+    def __init__(self, path):
+        self.terminals, self.records, self.removed = {}, {}, []
+        self.go = threading.Event()  # Cleared to keep a launch in flight.
+        self.go.set()
+        self.arrived = 0
+        super().__init__(str(path), CoreCall)
+
+    def record(self, address):
+        if address == 't0':
+            return dict(address='t0', argv=['pi'], cwd='/', created_ms=1, state='live', keep=False, rm=False)
+        code = self.terminals[address].proc.poll()
+        return dict(self.records[address], state='live' if code is None else 'finished', exit_code=code)
+
+    def call(self, method, params):
+        address = params.get('terminal')
+        if method == 'terminal.run':
+            self.arrived += 1
+            self.go.wait(60)
+            address = f't{len(self.records) + 1}'
+            self.records[address] = dict(address=address, argv=params['argv'], cwd=params['cwd'], parent=params['parent'],
+                                         created_ms=int(time.time() * 1000), keep=False, rm=False)
+            self.terminals[address] = Terminal(params['argv'], params['cwd'], params['env'])
+        if method == 'terminal.list':
+            return dict(terminals=[self.record(a) for a in self.terminals])
+        if address != 't0' and address not in self.terminals:
+            return None
+        if method == 'terminal.keys':
+            assert params['keys'] == ['esc']
+            self.terminals[address].send(b'\x1b')
+            return dict(turn=1)
+        if method == 'terminal.kill':
+            self.terminals[address].kill()
+        if method == 'terminal.rm':
+            del self.terminals[address]
+            self.removed.append(address)
+            return dict(removed=address)
+        if method == 'terminal.read':
+            return dict(text=self.terminals[address].text(), complete=True, how='screen')
+        return self.record(address)
+
+
+class CoreCall(socketserver.StreamRequestHandler):
+    def handle(self):
+        for line in self.rfile:
+            req = json.loads(line)
+            reply = dict(jsonrpc='2.0', id=req['id'])
+            if req['method'] == 'hello':
+                reply['result'] = dict(generation=1, framed=False, core=dict(id='fixture'), methods=METHODS)
+            else:
+                result = self.server.call(req['method'], req['params'])
+                if result is None:
+                    reply['error'] = dict(code=-32000, message='gone', data=dict(kind='not_found'))
+                else:
+                    reply['result'] = result
+            try:
+                self.wfile.write(json.dumps(reply).encode() + b'\n')
+            except BrokenPipeError:
+                return
+
+
+class Models(Probe):
+    """The Lead follows a script. A worker waits until its task is released, then reports."""
+    def do_POST(self):
+        s = self.server
+        req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        s.requests.append(req)
+        text, calls = str(req['messages']), []
+        if req['model'] == 'gpt-6-luna':
+            s.gate.wait(60)
+            answer = s.reviews.pop(0)
+            calls = [('classifier_decision', answer)] if isinstance(answer, dict) else []
+            answer = '' if calls else answer
+        elif req['model'] == 'gpt-6.3-astra':
+            answer = s.answer
+            if 'HOLD_LEAD' in str(req['messages'][-1]):
+                s.held.set()
+                s.lead.wait(60)
+            else:
+                s.wake.wait(60)
+            if s.jobs:
+                calls = s.jobs.pop(0)
+                calls, answer = (calls if isinstance(calls, list) else [calls]), ''
+        elif 'subagent_done' not in names(req) or 'Shutting down' in str(req['messages'][-1]):
+            answer = 'OK'  # Pi exits once this turn ends.
+        else:
+            task = max(s.release, key=text.rfind)
+            s.working.append(task)
+            s.release[task].wait(60)
+            answer, calls = 'REPORT_' + task, [('subagent_done', {})]
+        delta = dict(role='assistant', content=answer, tool_calls=[
+            dict(index=i, id=f'call_{len(s.requests)}_{i}', type='function', function=dict(name=name, arguments=json.dumps(args)))
+            for i, (name, args) in enumerate(calls)])
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            for part, end in [(delta, None), ({}, 'tool_calls' if calls else 'stop')]:
+                event = dict(id='fixture', model=req['model'], object='chat.completion.chunk',
+                             choices=[dict(index=0, delta=part, finish_reason=end)])
+                self.wfile.write(f'data: {json.dumps(event)}\n\n'.encode())
+            self.wfile.write(b'data: [DONE]\n\n')
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # Interrupted.
+
+
+def names(request):
+    return {t['function']['name'] for t in request['tools']}
+
+
+class Workers(unittest.TestCase):
+    def setUp(self):
+        f = self.f = test_native.Native('test_context_baseline')
+        self.addCleanup(f.doCleanups)
+        # Auto review, Herdr workers and shells: the generated policy with the most in it.
+        with patch.dict(os.environ, TEST_BASELINE=os.environ['TEST_WORKER'], TEST_BASELINE_PROJECT=os.environ['TEST_WORKER_PROJECT']):
+            f.setUp()
+        f.s.RequestHandlerClass = Models
+        f.s.reviews, f.s.release, f.s.working, f.s.answer = [], {}, [], ''
+        f.s.gate, f.s.lead, f.s.held = threading.Event(), threading.Event(), threading.Event()
+        f.s.wake = threading.Event()  # Cleared to hold every other turn of the Lead.
+        f.s.gate.set()
+        f.s.wake.set()
+        self.rules = f.agent / 'extensions/pi-permission-system/config.json'
+        (f.agent / 'herdr-agents').mkdir()
+        (f.agent / 'herdr-agents/config.json').write_text(json.dumps(dict(
+            herdr=dict(backend='auto'), spawning=dict(maxDepth=1), persistent=dict(maxAgents=2))))
+        settings = f.agent / 'settings.json'
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), lastChangelogVersion='1.10.0')))
+        self.core = Core(f.home / 'core')
+        threading.Thread(target=self.core.serve_forever, daemon=True).start()
+        self.addCleanup(self.core.server_close)
+        self.addCleanup(self.core.shutdown)
+        self.addCleanup(lambda: [t.kill() for t in list(self.core.terminals.values())])
+        self.addCleanup(lambda: [e.set() for e in [*f.s.release.values(), f.s.gate, f.s.lead, f.s.wake, self.core.go]])
+        self.herdr = dict(HC_TERMINAL_ID='t0', HC_TERMINAL_SOCKET=str(f.home / 'core'))
+        self.path = str(Path(RUNTIME['pi']).parent) + ':' + os.environ['PATH']
+        self.steps = 0
+
+    def lead(self, *args):
+        f = self.f
+        self.tui = Terminal([RUNTIME['pi'], *(args or ['--role', 'lead'])], f.work, dict(
+            HOME=str(f.home), TMPDIR=str(f.home), PATH=self.path, SHELL=RUNTIME['shell'], TERM='xterm-256color',
+            LANG='C.UTF-8', PI_OFFLINE='1', **self.herdr))
+        self.addCleanup(self.tui.kill)
+        self.tui.expect('orchestrator · gpt-6.3-astra')
+
+    def ask(self, *jobs, text='continue'):
+        """One prompt to the Lead. Returns what each of its tool calls returned."""
+        s = self.f.s
+        self.steps += 1
+        s.jobs, s.answer = list(jobs), f'ANSWER_{self.steps}'
+        self.tui.send(f'{text}\r'.encode())
+        self.tui.expect(s.answer)
+        count = sum(len(j) if isinstance(j, list) else 1 for j in jobs)
+        results = [str(m['content']) for m in self.last()['messages'] if m['role'] == 'tool']
+        return results[len(results) - count:]
+
+    def last(self, model='gpt-6.3-astra'):
+        return [r for r in self.f.s.requests if r['model'] == model][-1]
+
+    def launch(self, task, **extra):
+        self.f.s.release[task] = threading.Event()
+        return 'subagent', dict(dict(name=task.title(), agent='reviewer', task=task), **extra)
+
+    def start(self, task):
+        [result] = self.ask(self.launch(task))
+        self.assertIn('launched', result)
+        wait(lambda: task in self.f.s.working, lambda: 'worker: ' + str([t.text()[-1500:] for t in self.core.terminals.values()]))
+
+    def session(self):
+        [path] = [p for p in (self.f.agent / 'sessions').rglob('*.jsonl') if '"role":"orchestrator"' in p.read_text()]
+        return path
+
+    def entries(self):
+        return [json.loads(line) for line in self.session().read_text().splitlines()]
+
+    def reports(self, text):
+        return sum(e['type'] == 'custom_message' and text in str(e['content']) for e in self.entries())
+
+    def turns(self):
+        return sum(r['model'] == 'gpt-6.3-astra' for r in self.f.s.requests)
+
+    def hold(self):
+        """The Lead is in the middle of a turn until s.lead is set."""
+        self.f.s.answer = 'HELD_ANSWER'
+        self.tui.send(b'HOLD_LEAD\r')
+        self.assertTrue(self.f.s.held.wait(40))
+
+    def edit_queue(self):
+        """Alt+Up, seen to work: it also takes back a message the owner had queued."""
+        self.tui.send(b'QUEUED_TEXT\r')
+        self.tui.expect('Steering: QUEUED_TEXT')
+        self.tui.send(b'\x1b[1;3A')
+        wait(lambda: 'Steering:' not in self.tui.text(), 'the emptied queue')
+        self.tui.expect('QUEUED_TEXT')
+        self.tui.send(b'\x15')
+        wait(lambda: 'QUEUED_TEXT' not in self.tui.text(), 'an empty editor')
+
+    def quiet(self):
+        """The Lead starts nothing by itself."""
+        count = self.turns()
+        time.sleep(1.5)
+        self.assertEqual(self.turns(), count)
+
+    def once(self, *tasks):
+        """The conversation and the model each have these reports once, in this order."""
+        stored = [task for e in self.entries() if e['type'] == 'custom_message'
+                  for task in re.findall('REPORT_([A-Z]+)', str(e['content']))]
+        self.assertEqual(stored, list(tasks))
+        self.assertEqual(re.findall('REPORT_([A-Z]+)', str(self.last()['messages'])), list(tasks))
+
+    def finish(self, task, address):
+        """The worker reports, exits and is removed: from here on only the Lead has its report."""
+        self.f.s.release[task].set()
+        wait(lambda: address in self.core.removed, lambda: 'end of ' + self.core.terminals[address].text())
+
+    def listed(self):
+        [result] = self.ask(('subagents_list', {}))
+        return {re.split(' · ', line)[1].strip('"'): re.split(' · ', line) for line in result.splitlines() if ' · ' in line}
+
+    def test_pause_continue_end(self):
+        self.lead()
+        self.start('ALPHA')
+        self.assertLessEqual(CONTROL | {'subagent'}, names(self.last()))
+        self.assertFalse(names(self.last()) & {'subagent_resume', 'subagent_send', 'subagent_stop'})
+        first = self.last('gpt-6.2-sol')
+        self.assertFalse(names(first) & (CONTROL | {'subagent'}))
+        ident, _, model, status, path = self.listed()['Alpha']
+        self.assertEqual((model, status), ('reviewer openai/gpt-6.2-sol high', 'running'))
+        paused, listed = self.ask(('subagent_interrupt', {'id': ident}), ('subagents_list', {}))
+        self.assertIn('Interrupt requested', paused)
+        self.assertIn('· paused ·', listed)
+        self.core.terminals['t1'].expect('aborted')
+        self.assertIsNone(self.core.terminals['t1'].proc.poll())  # Paused, not ended.
+        resume = self.launch('BETA', resume=ident)
+        [refused] = self.ask(resume)
+        self.assertIn('End it with subagent_cancel', refused)
+        [ended] = self.ask(('subagent_cancel', {'id': ident}))
+        self.assertIn('exit is confirmed', ended)
+        wait(lambda: 't1' in self.core.removed, 'removal')
+        wait(lambda: self.reports('cancelled'), 'the one cancelled result')
+        self.assertEqual(self.listed()['Alpha'][3], 'ended')
+        [resumed] = self.ask(resume)
+        self.assertIn('resumed', resumed)
+        wait(lambda: 'BETA' in self.f.s.working, lambda: self.core.terminals['t2'].text())
+        again = self.last('gpt-6.2-sol')
+        self.assertIn('ALPHA', str(again['messages']))
+        self.assertEqual(names(again), names(first))
+        self.assertEqual(again.get('reasoning_effort'), first.get('reasoning_effort'))
+        self.assertIn('reviewer', self.core.terminals['t2'].text())
+        self.assertEqual(self.listed()['Beta'][3:], ['running', path])
+        [refused] = self.ask(self.launch('GAMMA', resume=ident))  # Never two processes on one session.
+        self.assertIn('End it with subagent_cancel', refused)
+        self.finish('BETA', 't2')
+        wait(lambda: 'REPORT_BETA' in str(self.last()['messages']), 'the report')
+        self.assertEqual(self.reports('REPORT_BETA'), 1)
+        roles = [json.loads(line)['data'] for line in Path(path).read_text().splitlines() if 'pi-harness:role/v1' in line]
+        self.assertEqual([(r['role'], r['cwd'], r['child']) for r in roles], [('reviewer', str(self.f.work), True)])
+        self.assertEqual(self.listed()['Beta'][3], 'ended')
+        self.assertEqual(len(self.core.records), 2)
+
+    def test_resume_after_process_and_lead_are_gone(self):
+        self.lead()
+        self.start('ALPHA')
+        self.core.terminals['t1'].kill()  # A crash, unseen by the Lead's tools.
+        wait(lambda: 't1' in self.core.removed, 'removal')
+        wait(lambda: self.reports('Session: '), 'the failure')
+        self.assertEqual(self.reports('ended before completion evidence was recorded'), 1)
+        self.tui.kill()
+        self.lead('--session', str(self.session()))
+        ident, _, _, status, path = self.listed()['Alpha']
+        self.assertEqual(status, 'ended')
+        [resumed] = self.ask(self.launch('BETA', resume=path))
+        self.assertIn('resumed', resumed)
+        wait(lambda: 'BETA' in self.f.s.working, lambda: self.core.terminals['t2'].text())
+        self.finish('BETA', 't2')
+        wait(lambda: 'REPORT_BETA' in str(self.last()['messages']), 'the report')
+
+    def test_worker_that_outlived_its_lead(self):
+        self.lead()
+        self.start('ALPHA')
+        self.tui.kill()  # No shutdown, so the worker goes on.
+        self.assertIsNone(self.core.terminals['t1'].proc.poll())
+        self.lead('--session', str(self.session()))
+        ident, _, _, status, _ = self.listed()['Alpha']
+        self.assertEqual(status, 'ended without a report')
+        resume = self.launch('BETA', resume=ident)
+        self.assertIn('process is still there', self.ask(resume)[0])
+        self.core.terminals['t1'].kill()
+        self.assertIn('resumed', self.ask(resume)[0])
+
+    def test_refused_resumes(self):
+        self.lead()
+        self.start('ALPHA')
+        self.finish('ALPHA', 't1')
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        ident, _, _, _, path = self.listed()['Alpha']
+        path = Path(path)
+        policy = Path(str(path) + '.pi-herdr-subagent-policy.json')
+        foreign = path.with_name('foreign.jsonl')
+        shutil.copy(path, foreign)
+        shutil.copy(policy, str(foreign) + '.pi-herdr-subagent-policy.json')
+
+        def refused(reason, **extra):
+            [result] = self.ask(self.launch('BETA', **dict(dict(resume=ident), **extra)))
+            self.assertIn(reason, result)
+
+        refused('not a worker of this conversation', resume=str(foreign))
+        refused('not a worker of this conversation', resume=str(self.session()))
+        refused('not a worker of this conversation', resume='')
+        refused('A resumed worker keeps its role', agent='engineer')
+        refused('only these fields', model='astra')
+        refused('only these fields', cwd='/')
+        saved, launched = path.read_text(), policy.read_text()
+        for file, old, new in [(path, '"role":"reviewer"', '"role":"engineer"'), (path, f'"cwd":"{self.f.work}"', '"cwd":"/tmp"'),
+                               (policy, '"agent":"reviewer"', '"agent":"engineer"')]:
+            text = file.read_text()
+            self.assertIn(old, text)
+            file.write_text(text.replace(old, new))
+            refused('does not match its launch')
+            path.write_text(saved)
+            policy.write_text(launched)
+        path.write_text(re.sub('"policy":"[a-f0-9]{64}"', f'"policy":"{"0" * 64}"', saved))
+        refused('permission rules changed')
+        path.write_text(saved)
+        other = path.with_name('other.jsonl')
+        os.link(path, other)
+        refused('more than one name')
+        other.unlink()
+        path.unlink()
+        path.symlink_to(foreign)
+        refused('saved no session')
+        path.unlink()
+        refused('saved no session')
+        self.assertEqual(len(self.core.records), 1)
+
+    def test_resume_is_reviewed_like_a_launch(self):
+        self.lead()
+        self.start('ALPHA')
+        self.finish('ALPHA', 't1')
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        ident = self.listed()['Alpha'][0]
+        self.tui.kill()
+        data = json.loads(self.rules.read_text())
+        data['permission']['subagent'] = 'ask'  # As generated.
+        self.assertTrue(all(data['permission'][name] == 'allow' for name in CONTROL))
+        self.rules.write_text(json.dumps(data))
+        self.lead('--session', str(self.session()))
+        # The rule belongs to every role here, so the saved worker is refused before any review.
+        resume = self.launch('BETA', resume=ident)
+        self.assertIn('permission rules changed', self.ask(resume)[0])
+        self.f.s.reviews = ['0']
+        self.assertIn('launched', self.ask(self.launch('GAMMA'))[0])
+        wait(lambda: 'GAMMA' in self.f.s.working, 'worker')
+        self.finish('GAMMA', 't2')
+        wait(lambda: self.reports('REPORT_GAMMA'), 'the report')
+        ident, _, model, _, path = self.listed()['Gamma']
+        self.assertEqual(model, 'reviewer openai/gpt-6.2-sol high')
+        self.assertEqual(self.f.s.reviews, [])  # Listing needs none.
+        self.select(path, 'low')  # What a resumed worker starts with, whatever its launch said.
+        self.f.s.reviews = ['1', dict(decision='block', tier='soft_deny', reason='fixture')]
+        resume = self.launch('BETA', resume=ident)
+        self.assertIn('Not approved', self.ask(resume)[0])
+        reviewed = str(self.last('gpt-6-luna')['messages']).replace('\\', '')
+        for field, value in dict(resume=ident, agent='reviewer', task='BETA', model='openai/gpt-6.2-sol', thinking='low').items():
+            self.assertRegex(reviewed, f'"{field}": ?"{re.escape(value)}"')
+        self.assertEqual(len(self.core.records), 2)
+        # The selection changes while the reviewer decides.
+        self.f.s.gate.clear()
+        self.f.s.reviews, count = ['0'], len(self.f.s.requests)
+        self.f.s.jobs, self.f.s.answer = [resume], 'CHANGED_ANSWER'
+        self.tui.send(b'resume it\r')
+        wait(lambda: any(r['model'] == 'gpt-6-luna' for r in self.f.s.requests[count:]), 'the review')
+        self.select(path, 'medium')
+        self.f.s.gate.set()
+        self.tui.expect('CHANGED_ANSWER')
+        self.assertIn('changed after the review', str(self.last()['messages']))
+        self.assertEqual(len(self.core.records), 2)
+        self.f.s.reviews = ['0']
+        self.assertIn('resumed', self.ask(resume)[0])
+        wait(lambda: 'BETA' in self.f.s.working, 'the resumed worker')
+        ran = self.last('gpt-6.2-sol')
+        self.assertEqual(ran['reasoning_effort'], 'medium')
+        self.assertIn('BETA', str(ran['messages'][-1]))
+        self.assertEqual(self.listed()['Beta'][2], 'reviewer openai/gpt-6.2-sol medium')
+
+    def select(self, path, effort):
+        """Another saved selection in a worker's session."""
+        last = json.loads(Path(path).read_text().splitlines()[-1])
+        with open(path, 'a') as file:
+            file.write(json.dumps(dict(type='custom', customType='pi-harness:selection/v1', id=f'{effort:0<8}', parentId=last['id'],
+                                       timestamp=last['timestamp'], data=dict(model='openai/gpt-6.2-sol', effort=effort))) + '\n')
+
+    def test_two_resumes_with_one_name(self):
+        self.lead()
+        idents = []
+        for number, task in enumerate(('ALPHA', 'BETA'), 1):
+            self.start(task)
+            self.finish(task, f't{number}')
+            wait(lambda: self.reports('REPORT_' + task), 'the report')
+            idents.append(self.listed()[task.title()][0])
+        for result in self.ask([self.launch(task, resume=ident, name='Same') for task, ident in zip(('GAMMA', 'DELTA'), idents)]):
+            self.assertIn('resumed', result)
+        wait(lambda: {'GAMMA', 'DELTA'} <= set(self.f.s.working), lambda: 'both tasks, not ' + str(self.f.s.working))
+        self.assertEqual(self.f.s.working[2:].count('GAMMA'), 1)
+        for first, second in (('ALPHA', 'GAMMA'), ('BETA', 'DELTA')):  # Each worker got its own new task.
+            self.assertTrue(any(first in text and second in text for text in
+                                (str(r['messages']) for r in self.f.s.requests if r['model'] == 'gpt-6.2-sol')), second)
+
+    def interrupted(self):
+        """A report arrives during the Lead's turn, then the owner presses Escape."""
+        self.lead()
+        self.start('ALPHA')
+        self.hold()
+        self.finish('ALPHA', 't1')
+        self.tui.send(b'\x1b')
+        self.tui.expect('Operation aborted')
+        self.f.s.lead.set()
+
+    def test_escape_keeps_a_queued_report(self):
+        self.interrupted()
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        self.quiet()
+        self.ask()
+        self.once('ALPHA')
+
+    def test_escape_then_a_later_report(self):
+        self.lead()
+        self.start('ALPHA')
+        self.hold()
+        self.tui.send(b'\x1b')
+        self.tui.expect('Operation aborted')
+        self.f.s.lead.set()
+        time.sleep(1)
+        count = self.turns()
+        self.finish('ALPHA', 't1')
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        self.quiet()
+        self.assertEqual(self.turns(), count)
+        self.ask()
+        self.once('ALPHA')
+        self.start('BETA')  # The next prompt ends the silence.
+        self.finish('BETA', 't2')
+        wait(lambda: 'REPORT_BETA' in str(self.last()['messages']), 'a turn with the report')
+        self.once('ALPHA', 'BETA')
+
+    def test_escape_survives_a_reload(self):
+        self.lead()
+        self.start('ALPHA')
+        self.hold()
+        self.tui.send(b'\x1b')
+        self.tui.expect('Operation aborted')
+        self.f.s.lead.set()
+        time.sleep(1)
+        self.tui.send(b'/reload\r')
+        self.tui.expect('Reloaded')
+        count = self.turns()
+        self.finish('ALPHA', 't1')
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        self.quiet()
+        self.assertEqual(self.turns(), count)
+        self.ask()
+        self.once('ALPHA')
+
+    def test_compact_during_a_turn(self):
+        self.lead()
+        self.start('ALPHA')
+        self.hold()
+        self.finish('ALPHA', 't1')
+        self.tui.send(b'/compact\r')  # Stops the turn, but leaves Pi's queue as it is.
+        self.tui.expect('Operation aborted')
+        self.f.s.lead.set()
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        self.tui.expect('session too small')
+        self.quiet()
+        self.ask()
+        self.once('ALPHA')
+
+    def test_report_while_an_idle_lead_compacts(self):
+        settings = self.f.agent / 'settings.json'
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), compaction=dict(enabled=False, keepRecentTokens=1))))
+        self.lead()
+        for task, cancel in (('ALPHA', False), ('BETA', True)):
+            with self.subTest(cancel=cancel):
+                self.start(task)
+                self.f.s.wake.clear()
+                count = self.turns()
+                self.tui.send(b'/compact\r')
+                wait(lambda: self.turns() > count, 'the summary request')
+                time.sleep(.5)
+                count = self.turns()
+                self.finish(task, 't2' if cancel else 't1')
+                wait(lambda: self.reports('REPORT_' + task), 'the report')
+                time.sleep(.5)
+                self.assertEqual(self.turns(), count)  # No turn beside the compaction.
+                if cancel:
+                    self.tui.send(b'\x1b')
+                    self.tui.expect('Compaction cancelled')
+                self.f.s.wake.set()
+                if cancel:
+                    self.quiet()
+                    self.ask()
+                wait(lambda: 'REPORT_' + task in str(self.last()['messages']), 'a turn with the report')
+                self.quiet()
+                self.assertEqual(self.reports('REPORT_' + task), 1)
+                self.assertEqual(str(self.last()['messages']).count('REPORT_' + task), 1)
+
+    def test_reports_around_escape_keep_their_order(self):
+        self.lead()
+        self.start('ALPHA')
+        self.start('BETA')
+        self.hold()
+        self.finish('ALPHA', 't1')
+        self.core.go.clear()
+        self.f.s.jobs = [self.launch('GAMMA')]
+        self.f.s.lead.set()
+        wait(lambda: self.core.arrived == 3, 'a launch in flight')
+        self.tui.send(b'\x1b')
+        self.finish('BETA', 't2')  # The interrupted turn ends with the launch, which the package gives five seconds.
+        self.core.go.set()
+        wait(lambda: self.reports('REPORT_') == 2, 'both reports')
+        self.quiet()
+        self.ask()
+        self.once('ALPHA', 'BETA')
+
+    def test_new_session_during_a_turn(self):
+        self.lead()
+        self.start('ALPHA')
+        self.start('BETA')
+        first = self.session()
+        self.hold()
+        self.finish('ALPHA', 't1')  # Waiting when the conversation is replaced.
+        self.tui.send(b'/new\r')
+        self.f.s.lead.set()
+        self.tui.expect('New session started')
+        self.finish('BETA', 't2')  # No longer this conversation's worker.
+        self.tui.kill()
+        for path in (self.f.agent / 'sessions').rglob('*.jsonl'):
+            if path != first and '"role":"orchestrator"' in path.read_text():
+                path.unlink()
+        self.lead('--session', str(first))
+        self.assertEqual(self.reports('REPORT_ALPHA'), 1)
+        listed = self.listed()
+        self.assertEqual((listed['Alpha'][3], listed['Beta'][3]), ('ended', 'ended without a report'))
+        [resumed] = self.ask(self.launch('GAMMA', resume=listed['Beta'][0]))
+        self.assertIn('resumed', resumed)
+
+    def test_escape_drops_it_without_the_fix(self):
+        # The cause. If a new Pi or package makes this fail, extensions/workers.ts can pass reports straight on.
+        index = self.f.agent / 'extensions/pi-harness/index.ts'
+        [source] = re.findall(r"'(/nix/store/[^']+/extensions/workers\.ts)'", index.read_text())
+        changed = index.with_name('workers-changed.ts')
+        text = Path(source).read_text()
+        self.assertEqual(text.count('if (!options?.triggerTurn) return'), 1)
+        changed.write_text(text.replace('if (!options?.triggerTurn) return', 'return'))
+        index.write_text(index.read_text().replace(source, str(changed)))
+        self.interrupted()
+        self.ask()
+        self.assertEqual(self.reports('REPORT_ALPHA'), 0)
+        self.assertNotIn('REPORT_ALPHA', str(self.last()['messages']))
+        self.assertEqual(self.listed()['Alpha'][3], 'ended without a report')
+
+    def test_editing_the_queue_keeps_a_report(self):
+        # Alt+Up empties the same queue without stopping the Lead, which still waits for the reports.
+        self.lead()
+        self.start('ALPHA')
+        self.start('BETA')
+        self.hold()
+        self.finish('ALPHA', 't1')
+        self.finish('BETA', 't2')
+        self.edit_queue()
+        self.assertEqual(self.reports('REPORT_'), 0)
+        count = self.turns()
+        self.f.s.lead.set()
+        self.tui.expect('HELD_ANSWER')
+        wait(lambda: 'REPORT_BETA' in str(self.last()['messages']), 'a turn with the reports')
+        self.quiet()
+        self.assertEqual(self.turns(), count + 1)  # One for both.
+        self.once('ALPHA', 'BETA')
+        self.assertNotIn('QUEUED_TEXT', str(self.last()['messages']))
+
+    def test_escape_cancels_the_one_wakeup(self):
+        self.lead()
+        self.start('ALPHA')
+        self.start('BETA')
+        self.hold()
+        self.finish('ALPHA', 't1')
+        self.finish('BETA', 't2')
+        self.edit_queue()
+        count = self.turns()
+        self.f.s.wake.clear()
+        self.f.s.lead.set()
+        wait(lambda: self.turns() == count + 1, 'the wakeup')
+        self.tui.send(b'\x1b')
+        self.tui.expect('Operation aborted')
+        self.f.s.wake.set()
+        self.quiet()
+        self.assertEqual(self.turns(), count + 1)
+        self.ask()
+        self.once('ALPHA', 'BETA')
+
+    def test_escape_while_launching(self):
+        self.lead()
+        self.start('ALPHA')
+        self.core.go.clear()
+        self.f.s.jobs = [[self.launch('BETA'), self.launch('GAMMA')]]
+        self.tui.send(b'start two\r')
+        wait(lambda: self.core.arrived == 3, 'two launches in flight')
+        self.tui.send(b'\x1b')
+        time.sleep(.5)
+        self.finish('ALPHA', 't1')  # Its report arrives while the interrupted turn is still ending.
+        self.core.go.set()
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        listed = self.listed()
+        self.assertEqual({name: row[3] for name, row in listed.items()}, dict(Alpha='ended', Beta='running', Gamma='running'))
+        self.assertEqual(set(self.core.terminals), {'t2', 't3'})
+        self.assertEqual(self.reports('REPORT_ALPHA'), 1)
+        self.assertEqual(str(self.last()['messages']).count('REPORT_ALPHA'), 1)
+        for task in ('BETA', 'GAMMA'):
+            self.f.s.release[task].set()
+            wait(lambda: self.reports('REPORT_' + task), 'the report')
+
+    def test_escape_before_launching(self):
+        data = json.loads(self.rules.read_text())
+        data['permission']['subagent'] = 'ask'
+        self.rules.write_text(json.dumps(data))
+        self.lead()
+        self.f.s.gate.clear()
+        self.f.s.reviews, self.f.s.jobs = ['0'], [self.launch('ALPHA')]
+        self.tui.send(b'start one\r')
+        wait(lambda: any(r['model'] == 'gpt-6-luna' for r in self.f.s.requests), 'the review')
+        self.tui.send(b'\x1b')
+        self.tui.expect('Operation aborted')
+        self.f.s.gate.set()
+        self.assertEqual(self.ask(('subagents_list', {})), ['No workers yet.'])
+        self.assertEqual(self.core.arrived, 0)
+
+    def test_reload_keeps_workers(self):
+        self.lead()
+        self.start('ALPHA')
+        self.tui.send(b'/reload\r')
+        self.tui.expect('Reloaded')
+        self.assertEqual(self.listed()['Alpha'][3], 'running')
+        self.finish('ALPHA', 't1')
+        wait(lambda: 'REPORT_ALPHA' in str(self.last()['messages']), 'the report')
+        self.assertEqual(self.reports('REPORT_ALPHA'), 1)
+
+    def test_rpc_abort_delivers_once(self):
+        # An attached client's abort leaves the queue alone, so Pi itself brings the report.
+        async def check():
+            s = self.f.s
+            async with Rpc(self.f.home, self.f.work, '--role', 'lead', **self.herdr) as pi:
+                s.jobs = [self.launch('ALPHA')]
+                await pi.send('start')
+                await pi.until(lambda: 'ALPHA' in s.working and pi.settled() == 1)
+                await pi.send('HOLD_LEAD')
+                await pi.until(s.held.is_set)
+                s.release['ALPHA'].set()
+                await pi.until(lambda: 't1' in self.core.removed)
+                pi.proc.stdin.write(b'{"type":"abort"}\n')
+                await pi.until(lambda: pi.settled() == 2)
+                s.lead.set()
+                await pi.send('continue')
+                await pi.until(lambda: pi.settled() == 3)
+            self.assertEqual(self.reports('REPORT_ALPHA'), 1)
+            self.assertEqual(str(self.last()['messages']).count('REPORT_ALPHA'), 1)
+        with patch.dict(os.environ, PATH=self.path):
+            asyncio.run(asyncio.wait_for(check(), 90))
+
+    def run_pi(self, *args, **env):
+        before = len(self.f.s.requests)
+        proc = subprocess.run([RUNTIME['pi'], '--mode', 'json', *args, '--', 'continue'], cwd=self.f.work, capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=60, env=dict(HOME=str(self.f.home), TMPDIR=str(self.f.home),
+                                                                             PATH=self.path, PI_OFFLINE='1', **env))
+        return self.f.s.requests[before:], proc.stderr.decode()
+
+    def test_only_a_lead_in_herdr(self):
+        self.f.s.answer = 'OK'
+        for role in ('engineer', 'general', 'lead'):  # This Lead is outside Herdr.
+            requests, error = self.run_pi('--role', role)
+            self.assertTrue(requests, error)
+            self.assertFalse(names(requests[0]) & (CONTROL | {'subagent'}), role)
+
+    def test_saved_sessions(self):
+        """The new rules concern the Lead only. Every other session, workers included, keeps its record."""
+        self.f.s.answer, self.f.s.release = 'OK', {'continue': threading.Event()}
+        self.f.s.release['continue'].set()
+        data = json.loads(self.rules.read_text())
+        old = dict(data, permission={k: v for k, v in data['permission'].items() if k not in CONTROL})
+        compact = dict(separators=(',', ':'), ensure_ascii=False)
+        self.rules.write_text(json.dumps(old, **compact))
+        package = os.environ['TEST_HERDR_AGENTS'] + '/maestro/adapters/pi/child/subagent-done.ts'
+        cases = {}
+        for role in ('engineer', 'orchestrator', 'reviewer'):
+            path = str(self.f.home / f'{role}.jsonl')
+            worker = dict(PI_HERDR_AGENTS_SESSION=path, PI_SUBAGENT_AGENT=role) if role == 'reviewer' else {}
+            cases[role] = ['--session', path, *(['-e', package] if worker else [])], worker or self.herdr
+            start = ['--model', 'openai/gpt-6.2-sol', '--thinking', 'high'] if worker else ['--role', role]
+            requests, error = self.run_pi(*cases[role][0], *start, **cases[role][1])
+            self.assertTrue(requests, error)
+        self.rules.write_text(json.dumps(data, **compact))
+        for role, (args, env) in cases.items():
+            with self.subTest(role=role):
+                requests, error = self.run_pi(*args, **env)
+                self.assertTrue(requests, error)
+                self.assertEqual('Permission rules changed' in error, role == 'orchestrator', error)
+                self.assertEqual(names(requests[0]) & CONTROL, CONTROL if role == 'orchestrator' else set())
+                policies = {json.loads(line)['data']['policy'] for line in Path(args[1]).read_text().splitlines()
+                            if 'pi-harness:role/v1' in line}
+                self.assertEqual(len(policies), 2 if role == 'orchestrator' else 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

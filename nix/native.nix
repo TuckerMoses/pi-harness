@@ -12,10 +12,10 @@ let
     // pkgs.lib.optionalAttrs capture { capture = ../extensions/capture.ts; }
     // pkgs.lib.optionalAttrs todo { todo = "${extensions.todo}/index.ts"; }
     // pkgs.lib.optionalAttrs memory { memory = ../extensions/memory.ts; };
-  # The edit counter, with the registry that names its models and holds their notes.
+  # The edit counter and the Lead's worker controls, with the registry both read.
   edits = pkgs.lib.fileset.toSource {
     root = ../.;
-    fileset = pkgs.lib.fileset.unions [ ../extensions/edits.ts ../lib/profiles.json ];
+    fileset = pkgs.lib.fileset.unions [ ../extensions/edits.ts ../extensions/workers.ts ../lib/profiles.json ];
   };
   claude = pkgs.writeShellScript "pi-fable-child" ''
     export PI_HARNESS_RUNTIME=${runtime}
