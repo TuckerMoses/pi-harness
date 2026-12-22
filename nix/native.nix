@@ -1,5 +1,6 @@
-{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, todo ? false, bridge ? null, bench ? null, reviewClaude ? false, router ? "local", web ? null }:
+{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, todo ? false, bridge ? null, bench ? null, reviewClaude ? false, router ? "local", web ? null, sandbox ? null }:
 assert !expandedRoles || autoMode;
+assert sandbox == null || autoMode;
 let
   # Only ship the policy library, not the benchmark runner or task fixtures.
   src = pkgs.lib.fileset.toSource {
@@ -43,6 +44,20 @@ let
       --replace-fail '@service@' '${extensions.permissions}/src/service.ts' \
       --replace-fail '@automode@' '${extensions.automode}/extensions/auto-mode.ts'
   '';
+  # Paths and commands only: the store is world-readable.
+  boundary = pkgs.writeText "pi-sandbox.json" (builtins.toJSON {
+    inherit (sandbox) writable hidden login outside;
+    bwrap = "${pkgs.bubblewrap}/bin/bwrap";
+    shell = "${pkgs.bash}/bin/bash";
+    git = "${pkgs.gitMinimal}/bin/git";
+    empty = "${pkgs.writeText "empty" ""}";
+  });
+  contained = pkgs.runCommand "pi-sandbox.ts" {} ''
+    substitute ${../extensions/sandbox.ts} "$out" \
+      --replace-fail '@analysis@' '${extensions.automode}/extensions/auto-mode/bash.ts' \
+      --replace-fail '@routine@' '${auto}' \
+      --replace-fail '@boundary@' '${boundary}'
+  '';
   # What each role may do, not its prompt or model.
   grants = builtins.hashString "sha256" (builtins.toJSON {
     inherit (profiles) capabilities;
@@ -60,6 +75,7 @@ in pkgs.runCommand "pi-native-roles" {} ''
     --replace-fail '@bench@' '${if bench == null then "" else "${bench}/bin/pi-bench"}' \
     --replace-fail '@reviewClaude@' '${builtins.toJSON reviewClaude}' \
     --replace-fail '@auto@' '${if autoMode then "${auto}" else ""}' \
+    --replace-fail '@sandbox@' '${if sandbox == null then "" else "${contained}"}' \
     --replace-fail '@expanded@' '${builtins.toJSON expandedRoles}' \
     --replace-fail '@grants@' '${grants}' \
     --replace-fail '@choices@' '${builtins.toJSON {

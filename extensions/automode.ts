@@ -29,7 +29,7 @@ config.environment.push(
 // units, never a wildcard: "git -C x commit -m 'a status b'" is not git status.
 // Anything unrecognized is merely reviewed, so prefer a false negative.
 const raw = String.raw;
-const routine = new RegExp('^(?:' + [
+export const routine = new RegExp('^(?:' + [
   raw`cat|head|tail|wc|ls|stat|du|df|grep|egrep|fgrep|diff|cmp|comm|cut|tr|nl|tac|column|jq|basename|dirname`,
   raw`realpath|readlink|pwd|cd|echo|printf|true|false|:|test|\[|which|type|command\s+-v|md5sum|sha256sum`,
   raw`uname|id|whoami|nproc|sleep|seq|ps|uniq(?=(?:\s+-\S+)*\s*$)`,

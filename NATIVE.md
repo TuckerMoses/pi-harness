@@ -14,6 +14,7 @@ programs.pi-harness = {
   native.backend = "portable";      # or "herdr" on a compatible machine
   # native.autoMode = true;         # opt in to subscription review of shell/delegation asks
   # native.expandedRoles = true;    # writable General and more shell access; requires autoMode
+  # native.sandbox.enable = true;   # agent shell commands under bubblewrap; requires autoMode, see below
   native.router = "local";          # or "gemini" / "openai"; see disclosure below
   # native.claude = true;          # selectable Claude models, OpenAI defaults
   # native.modelPreset = "claude"; # mixed defaults, includes bridge and benchmark; requires herdr
@@ -136,7 +137,7 @@ Herdr workers use their own fixed selection and a local approval gate. The revie
 
 `native.autoMode = true` registers the pinned [pi-automode 1.18.0](https://github.com/czottmann/pi-automode) review engine as an authorizer in the existing permission system. It does **not** install another independent gate, diagnostics tool, skill, model selector or mutable config. Direct OpenAI sessions use subscription `openai/gpt-6-luna` low for pending Bash, allowed worker requests and paths outside the working directory. This includes headless sessions. The model doing the work, its effort and the workers' defaults do not change. Only expanded Herdr workers participate in automatic worker shell review. Claude sessions are not reviewed by default: actions that need approval are refused, never left waiting in a dialog, until you run `/automode off` to approve them yourself. `native.reviewClaude = true` explicitly enables **cross-provider disclosure to OpenAI** for Claude sessions, including eligible workers. Forwarded asks and other permission surfaces do not get automatic approval.
 
-Review is for mistakes, not containment: an agent with a shell runs as you, and tests or builds it can edit run without review.
+Review is for mistakes, not containment: an agent with a shell runs as you, and tests or builds it can edit run without review. The optional [shell sandbox](#shell-sandbox) limits what those can reach.
 
 - **No review:** recognized read-only commands, builds and tests, plus `/nix/store` and `/tmp`. Expansions, assignments, `sudo`, redirects to other files and anything unrecognized are reviewed.
 - **Always refused:** credential files, including Claude's and GitHub's logins, and `.git` internals.
@@ -148,6 +149,41 @@ Review is for mistakes, not containment: an agent with a shell runs as you, and 
 - For a short, direct reply like “sure,” the reviewer can also see the preceding same-provider assistant’s closing question in a separate `precedingAssistantQuestion` field. This is untrusted context, **not** a permission grant. Only the user’s reply can authorize the proposed scope. Put the action, repository and target in one clear question. The harness requires one question, a single-line final paragraph (≤768 bytes) and an unchanged single-line reply (≤512 bytes). It skips ambiguous or unsupported formats, tool calls, thinking and injected replies. Missing context or an uncertain verdict means a refusal, not a prompt.
 - **An approval outlives its turn.** The reviewer also gets your newest messages, up to 8 and 8,000 characters, even after a compaction, with the question each short reply answered (`earlierExchanges`). So “yes, go ahead” still covers its scope when a worker’s report starts the next turn. Pi records a digest of each message you send, and only messages matching one count; the list stops at the first message that does not match or does not fit, so no later correction is skipped. Words such as “stop”, “wait”, “cancel” or “don’t” in a later message drop every earlier question. The reviewer is told that an approval covers its named scope and not a repeat, but that part is a model’s judgment, not enforced.
 - A valid allow releases the ask. A hard denial blocks. Ambiguity, missing review, soft blocks and provider failures refuse the action without opening a dialog. The agent continues without it or asks in its reply, and your answer counts at the next review. If the adapter itself fails to load, managed work pauses rather than running without a gate. Explicit authorization requirements for commits, publication and deployment still apply. Do not rely on a model to catch every risky command.
+
+## Shell sandbox
+
+**Experimental: do not turn it on yet.** A review found open gaps: a `login` command can still skip review or find another program than the one checked, conversations next to an explicit `--session` file stay readable, a linked `.git/hooks` can be replaced, and checkouts with a separate Git directory cannot commit.
+
+`native.sandbox.enable` (default off, Linux only, requires `native.autoMode`) runs every agent `bash` command under bubblewrap, in direct sessions and Herdr workers. It does not change the permission rules, the review or the policy fingerprint, so saved sessions continue when you turn it on or off. If the sandbox cannot start, the command does not run; it is never retried outside.
+
+```nix
+native.sandbox = {
+  enable = true;
+  writable = [ "~/build" "~/.cache" ];     # besides the working directory, its Git data and /tmp
+  hidden = [ "~/.config/rclone" ];         # besides the built-in list in extensions/sandbox.ts
+  login = [ "~/scripts/publish.sh" ];      # may use the GitHub login
+  outside = [ "home-manager" ];            # run outside the sandbox
+};
+```
+
+- **Files:** everything is readable except logins and saved conversations, and read-only except the directories above. The home directory, or a parent of it, never becomes writable as the working directory. In a linked worktree the main repository's Git data is writable, its files are not. `~/.cache/pi` and the repository's `.git/hooks` stay read-only, because code there runs outside later; both are created if missing. A `writable` entry that is or passes through a symbolic link stops every command with a message: list the real path. A `TMPDIR` that is not writable is replaced by `/tmp`. The session in use and its session directory are hidden wherever they are.
+- **Unavailable:** `sudo`, the desktop and D-Bus, Herdr, SSH and GPG keys, other processes, and tokens in the environment. The network, GPU devices and Nix daemon stay reachable.
+- **GitHub login:** visible, read-only, for `gh`, `git push`, `fetch`, `pull`, `clone` and your `login` commands, alone or joined by `&&` with `cd` or other `git` commands. These find programs only in `PATH` directories that agent commands cannot write. Git over SSH does not work, because `~/.ssh` stays hidden.
+- **Outside:** an `outside` command runs as you, but only as a single plain command, without a pipe, redirect, variable or second command. It runs only if agent commands can write neither the program nor any link that leads to it; otherwise it stays in the sandbox. Login and outside commands always go to review. A command that can run without review, such as `make test` or `nix build`, gains nothing from being listed. Write listed commands unquoted: `'~/scripts/publish.sh'` in quotes is another name.
+- **Background processes** outlive their command, but later commands cannot see or stop them. Your own `!` commands and Pi's file tools are not sandboxed.
+- The model is told what does not work and to name a directory it needs. Add that to `writable` yourself; there is no command to turn the sandbox off in a session.
+
+Limits. This contains mistakes and unreviewed test code, not a determined attacker:
+
+- **Writable files are not protected.** A Git hook or setting, a build script or a Nix configuration changed there runs outside when you, or an `outside` command, use it later.
+- **Code that a push runs from the repository can use the GitHub login.** That includes existing hooks, and programs that its Git settings name, such as `core.hooksPath` or a credential helper. Test code can change those settings without review. Making `.git/hooks` read-only stops only new or changed hooks in that directory, for the repository of the working directory. The same goes for `fetch`, `pull`, `gh` and your `login` commands: approve one only if you trust what the repository runs.
+- **The Nix daemon is reachable.** If your user is in Nix's `trusted-users`, code can ask the daemon to run a program as root.
+- **The network is open**, including services on this machine and abstract sockets. Whatever a command can read, it can send.
+- The hidden list covers known locations only. A login kept elsewhere is readable: add it to `hidden`, and keep none below a writable directory, where a command could move its parent.
+- A single hidden file, such as `~/.claude.json`, becomes visible to a command that is **still running** when a program outside replaces that file. Hidden directories do not have this problem.
+- Sockets in `/tmp` are hidden by name (Claude, tmux, X11, atuin, SSH agent), also where such a name is a link. Others there can be reached.
+
+`tests/test_sandbox.py` runs real bubblewrap in a stand-in machine as part of the normal check. Only the `sudo` test needs a real machine and is skipped in the build.
 
 ## Terminal rendering and folding
 
