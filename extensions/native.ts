@@ -101,6 +101,14 @@ export default async function native(pi: ExtensionAPI) {
     loaded = true;
   }
 
+  // Tools from packages the owner added with pi-pkg, whenever they register. Direct sessions
+  // only, never part of a role or its record, so adding or removing a package strands no session.
+  // A replacement for a built-in tool stays limited to the roles that have that tool.
+  const builtins = ['read', 'ls', 'grep', 'find', 'edit', 'write', 'bash'];
+  const added = join(getAgentDir(), 'extensions/pi-packages') + '/';
+  const usable = (spec: Role) => !direct() ? spec.tools : [...new Set([...spec.tools, ...pi.getAllTools()
+    .filter(t => t.sourceInfo.path.startsWith(added) && !builtins.includes(t.name)).map(t => t.name)])];
+
   function policyRequest(ctx: ExtensionContext, request: object) {
     if (rejectedLaunch) throw Error('Managed sessions require subscription login');
     if (getAgentDir() !== join(homedir(), '.pi/agent')) throw Error('Expected the default Pi home');
@@ -195,9 +203,10 @@ export default async function native(pi: ExtensionAPI) {
         if (context.todo) spec.tools.push('todo');
       }
       if (spec.role === 'orchestrator' && !solo) await delegation(ctx);
-      pi.setActiveTools(spec.tools);
+      const names = usable(spec);
+      pi.setActiveTools(names);
       const actual = pi.getActiveTools();
-      if (actual.some(name => !spec.tools.includes(name)) || spec.tools.some(name =>
+      if (actual.some(name => !names.includes(name)) || spec.tools.some(name =>
         !actual.includes(name) && name !== 'bg_wait'))
         throw Error('Unavailable or unexpected tools: ' + actual.join(', '));
       if (!saved || migrate) pi.appendEntry(tag, {role: spec.role, requested: role, policy, cwd: ctx.cwd, child, provisional});
@@ -613,7 +622,7 @@ export default async function native(pi: ExtensionAPI) {
       stop(ctx, 'Unconfirmed model or effort change. Resume the session.');
       return {action: 'handled'};
     }
-    pi.setActiveTools(active.tools);
+    pi.setActiveTools(usable(active));
     return {action: 'continue'};
   });
   pi.on('before_agent_start', ({ systemPromptOptions }, ctx) => {
@@ -622,7 +631,7 @@ export default async function native(pi: ExtensionAPI) {
   });
   edits(pi);
   pi.on('tool_call', (event, ctx) => {
-    if (!active?.tools.includes(event.toolName)) return {block: true, reason: 'Outside managed role'};
+    if (!active || !usable(active).includes(event.toolName)) return {block: true, reason: 'Outside managed role'};
     if (event.toolName === 'subagent') {
       const input = event.input as any;
       const keys = panes ? ['agent', 'name', 'task', 'model', 'thinking'] : ['agent', 'task', 'async'];

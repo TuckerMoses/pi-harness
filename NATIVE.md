@@ -167,6 +167,23 @@ Both are opt-in and use private Pi UI interfaces. Test them on Pi upgrades. Neit
 - **Storage:** smaller originals are retained in session result details, including in transcript exports. Native Bash spills stay in Pi's private temporary files; the session records the path and digest. Only an unedited receipt on the active branch with the original tool enabled can page it. Missing or changed files fail visibly. Non-private, oversized (>16 MiB), failed or unsupported spills fall back to Pi's normal result, not a fabricated full copy. Treat transcripts and temp files as sensitive. A receipt is not a permanent archive.
 - **Recovery** (direct roles): Pi still compacts normally. Your newest earlier messages, up to 6,000 characters including labels and with no gaps, are projected in order. If older ones do not fit, a warning and bounded keyword matches from the latest 256 folded user entries stand in for them. `recall` searches compacted user and assistant text, inspection results and Bash previews by literal on the current branch. To recover hidden output, find its `output_page` receipt first. No thinking blocks, custom entries, sibling search or context-edited originals. Forked histories can include shared ancestors. A reminder can omit a correction or repeat revoked instructions: verify current authority against the [repository record](MEMORY.md).
 
+## Adding Pi packages
+
+`programs.pi-harness.packages.directory = ../pi-packages;` (a path inside your flake; it need not exist yet) installs `pi-pkg`. Use it instead of `pi install`, which writes `settings.json` outside Nix.
+
+```sh
+pi-pkg add pi-context-view        # newest version, or NAME@1.2.3; run again to update
+pi-pkg remove pi-context-view
+pi-pkg list
+```
+
+- `add` shows the version, publish date, dependency count and install scripts, asks (not with `--yes` or without a terminal), then builds and runs `highwind-switch`, or `home-manager switch` if there is none. If a step fails it puts the directory back. It never commits; it prints the command. Npm packages only.
+- Each package is one directory with an exact version and npm's lock file, whose hashes are the pins. Install scripts never run. Copies of Pi's own libraries are dropped from the lock. A dependency without a hash is refused.
+- The build starts Pi once in the Nix sandbox with the new package and every extension Home Manager links. Pi will not start at all if an extension fails to load or two register the same tool or flag, so such a package is refused. Extensions you placed by hand are not part of that check. If Pi still will not start, run `pi-pkg remove NAME`; it does not need a working Pi. If several packages broke at once, remove each with `--no-switch`, then switch.
+- Extensions, skills, prompts and themes are linked under `.pi/agent`. Anything the package declares that cannot work is named in a warning.
+- **Tools** work in direct sessions in every role, including read-only ones, and ask for permission like any unlisted tool. A replacement for a built-in tool stays limited to roles that have it. Workers get no package tools. Packages are not part of a session's role record, so adding or removing one does not pause saved sessions.
+- A package's code runs in Pi's process with your access. The permission rules cover the tools the model calls, not what the package does by itself. Review it first.
+
 ## Side questions
 
 `programs.pi-harness.btw.enable` links [pi-btw 0.11.0](https://github.com/dbachelder/pi-btw) at `.pi/agent/extensions/pi-btw`. Restart Pi after upgrading; don't load another `/btw` extension.

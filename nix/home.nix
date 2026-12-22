@@ -26,6 +26,19 @@ let
     bench = if cfg.bench.enable || cfg.browser.enable || modelPreset == "claude" then bench else null;
   };
   autocompact = import ./autocompact.nix { inherit pkgs; };
+  packages = import ./packages.nix {
+    inherit pkgs;
+    inherit (runtime) pi;
+    inherit (cfg.packages) directory;
+    # Every other extension Home Manager links, to check that Pi starts with all of them.
+    extensions = lib.mapAttrs' (path: file: lib.nameValuePair (lib.removePrefix extensionDir path) "${file.source}")
+      (lib.filterAttrs (path: file: lib.hasPrefix extensionDir path && path != extensionDir + "pi-packages" && file.enable)
+        config.home.file);
+    reserved = lib.optionals cfg.native.enable [ "subagent" "subagent_done" "caller_ping" "bg_wait" ];
+  };
+  extensionDir = ".pi/agent/extensions/";
+  installed = packages.names != [];
+  replaced = builtins.filter (name: builtins.elem name cfg.packages.managed) packages.names;
   referenceList = lib.optionalString (references != {}) (''
 
       Read these documents with the read tool when called for by the instructions above:
@@ -66,6 +79,24 @@ in {
       default = "portable";
       description = "Select exactly one delegation host. Herdr is an experimental, operator-specific option.";
     };
+    packages.directory = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = lib.literalExpression "../pi-packages";
+      description = "Directory of Pi packages in this flake, kept by pi-pkg (installed when this is set). It need not exist yet.";
+    };
+    packages.managed = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      readOnly = true;
+      internal = true;
+      description = "npm names of the extensions this module already provides. pi-pkg refuses them.";
+    };
+    packages.tree = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      internal = true;
+      description = "The added packages as linked into the Pi home. pi-pkg builds this before it switches.";
+    };
     btw.enable = lib.mkEnableOption "load pi-btw for contextual tool-free side threads on OpenAI subscription models";
     lowVerbosity = lib.mkEnableOption "concise replies without reducing reasoning effort";
     foldReads = lib.mkEnableOption "fold consecutive successful text inspections in the Pi TUI";
@@ -84,11 +115,25 @@ in {
     };
   };
   config = lib.mkIf cfg.enable {
-    home.packages = lib.optional (cfg.bench.enable || cfg.browser.enable) bench;
+    home.packages = lib.optional (cfg.bench.enable || cfg.browser.enable) bench
+      ++ lib.optional (cfg.packages.directory != null) packages.command;
+    programs.pi-harness.packages = {
+      inherit (packages) tree;
+      managed = lib.optionals cfg.native.enable [ "@gotgenes/pi-permission-system" "pi-subagents" "pi-herdr-agents" ]
+        ++ lib.optional autoMode "@czottmann/pi-automode"
+        ++ lib.optional todo "@juicesharp/rpiv-todo"
+        ++ lib.optional claudeEnabled "pi-claude-bridge"
+        ++ lib.optional cfg.btw.enable "pi-btw"
+        ++ lib.optional cfg.tidy "pi-tidy"
+        ++ lib.optional cfg.betterRender "pi-better-render";
+    };
     xdg.configFile."pi-harness/usage.json" = lib.mkIf (cfg.usagePolicy != null) {
       text = builtins.toJSON cfg.usagePolicy;
     };
     assertions = [{
+      assertion = replaced == [];
+      message = "The Pi harness already manages ${lib.concatStringsSep ", " replaced}; remove it with pi-pkg.";
+    } {
       assertion = cfg.usagePolicy == null || (with cfg.usagePolicy;
         notify < review && review < pause && pause < ceiling);
       message = "Pi usage thresholds require notify < review < pause < ceiling.";
@@ -128,6 +173,13 @@ in {
       }
       // lib.optionalAttrs (cfg.native.enable && references != {}) {
         ".pi/agent/AGENTS.md".text = lib.mkAfter referenceList;
+      }
+      // lib.optionalAttrs installed {
+        ".pi/agent/extensions/pi-packages".source = "${packages.tree}/extensions";
+        ".pi/agent/skills/pi-packages".source = "${packages.tree}/skills";
+        # Pi reads only the top of these two, so link each file beside the owner's own.
+        ".pi/agent/prompts" = { source = "${packages.tree}/prompts"; recursive = true; };
+        ".pi/agent/themes" = { source = "${packages.tree}/themes"; recursive = true; };
       }
       // lib.optionalAttrs panes {
         ".pi/agent/herdr-agents/config.json".text = builtins.toJSON {

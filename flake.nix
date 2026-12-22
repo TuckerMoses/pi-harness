@@ -34,6 +34,10 @@
       tasksProject = import ./nix/policy.nix { inherit pkgs extensions; todo = true; };
       tasksRuntime = import ./nix/runtime.nix (runtime // { project = tasksProject; });
       nativeTasks = import ./nix/native.nix { inherit pkgs extensions; todo = true; runtime = tasksRuntime.nativeRuntime; };
+      fixturePackages = import ./nix/pi-packages-fixture.nix {
+        inherit pkgs pi;
+        extensions = { pi-harness = "${nativeBaseline}"; pi-tidy = "${extensions.pi-tidy}"; };
+      };
     in {
       homeManagerModules.default = import ./nix/home.nix { inherit runtime preview; };
       checks.${system} = {
@@ -49,6 +53,8 @@
         export TEST_BASELINE=${nativeBaseline} TEST_BASELINE_PROJECT=${baselineProject}
         export TEST_TASKS=${nativeTasks} TEST_TASKS_PROJECT=${tasksProject}
         export TEST_TODO=${./extensions/todo-compact.ts} TEST_BTW=${extensions.pi-btw}
+        export TEST_PI_PKG=${fixturePackages.command}/bin/pi-pkg TEST_PI_PACKAGES=${fixturePackages.tree}
+        export TEST_PI_BUILDER=${./nix/pi-packages.mjs} TEST_PI_ROOT=${pi} TEST_NODE=${pkgs.nodejs_24}/bin/node
         export JOURNEY_LIB=${./lib} SHOP_LAB=${./benchmarks/shopping.py} TEST_JOURNEY=${./benchmarks/journey.py}
         export TEST_PYRIGHT=${pkgs.pyright}/bin/pyright-langserver
         export TEST_WEB=${extensions.web}/dist/index.js
