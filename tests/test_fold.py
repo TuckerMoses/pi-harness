@@ -23,6 +23,50 @@ class Fold(unittest.TestCase):
     def test_role_repair(self):
         self.role_commands(repair=True)
 
+    def test_role_switch(self):
+        from unittest.mock import patch
+        fixture = test_native.Native('test_context_baseline')
+        self.addCleanup(fixture.doCleanups)
+        with patch.dict(os.environ, TEST_BASELINE=os.environ['TEST_TASKS'],
+                        TEST_BASELINE_PROJECT=os.environ['TEST_TASKS_PROJECT']):
+            fixture.setUp()
+        settings = fixture.agent / 'settings.json'
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), defaultProvider='openai',
+                                            defaultModel='gpt-6-luna', lastChangelogVersion='1.10.0')))
+        fd, screen, proc, expect = self.start(fixture, 'reviewer')
+
+        def ask(text, answer):
+            fixture.s.answer = answer
+            expect(answer, text.encode() + b'\r')
+            req = fixture.s.requests[-1]
+            return req, {t['function']['name'] for t in req['tools']}
+        try:
+            expect('reviewer · gpt-6.2-sol · high')
+            req, tools = ask('FIRST_TOPIC', 'ANSWER_ONE')
+            self.assertNotIn('subagent', tools)
+            expect('orchestrator · gpt-6.3-astra · high', b'/role orchestrator\r')
+            fixture.s.jobs = [('todo', {'action': 'create', 'subject': 'TODO_PROOF'})]
+            req, tools = ask('SECOND_TOPIC', 'ANSWER_TWO')
+            self.assertEqual(req['model'], 'gpt-6.3-astra')
+            self.assertTrue({'subagent', 'todo'} <= tools)
+            self.assertIn('FIRST_TOPIC', str(req['messages']))
+            self.assertIn('Keep one writer', str(req['messages']))
+            expect('TODO_PROOF')
+            expect('reviewer · gpt-6.2-sol · high', b'/role reviewer\r')
+            req, tools = ask('THIRD_TOPIC', 'ANSWER_THREE')
+            self.assertEqual(req['model'], 'gpt-6.2-sol')
+            self.assertFalse({'subagent', 'write', 'edit'} & tools)
+            self.assertNotIn('Keep one writer', str(req['messages']))
+            expect('Role unchanged', b'/role nonsense\r')
+            expect('orchestrator · gpt-6.3-astra · high', b'/role lead\r')
+            expect('Reloaded keybindings', b'/reload\r')
+            req, tools = ask('FOURTH_TOPIC', 'ANSWER_FOUR')
+            self.assertEqual(req['model'], 'gpt-6.3-astra')
+            self.assertIn('subagent', tools)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=8)
+
     def role_commands(self, repair):
         from unittest.mock import patch
         from test_fable import fixture_cli
@@ -44,6 +88,14 @@ class Fold(unittest.TestCase):
             stale['reviewer'] = {'model': 'openai/gpt-6.2-sol', 'effort': 'high'}
             path.write_text(json.dumps(stale))
             path.chmod(0o600)
+        fd, screen, proc, expect = self.start(fixture, 'engineer')
+        try:
+            self.role_steps(repair, fixture, fd, screen, expect, path, settings, original, stale if repair else None)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=8)
+
+    def start(self, fixture, role):
         env = dict(HOME=str(fixture.home), TMPDIR=str(fixture.home), PATH=RUNTIME['tools'], SHELL=RUNTIME['shell'],
                    TERM='xterm-256color', LANG='C.UTF-8', PI_OFFLINE='1')
         screen = pyte.Screen(122, 54)
@@ -51,7 +103,7 @@ class Fold(unittest.TestCase):
         fd, slave = pty.openpty()
         self.addCleanup(os.close, fd)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 54, 122, 0, 0))
-        proc = subprocess.Popen([RUNTIME['pi'], '--role', 'engineer'], cwd=fixture.work, env=env,
+        proc = subprocess.Popen([RUNTIME['pi'], '--role', role], cwd=fixture.work, env=env,
                                 start_new_session=True, stdin=slave, stdout=slave, stderr=slave)
         os.close(slave)
 
@@ -67,49 +119,65 @@ class Fold(unittest.TestCase):
                     if b'\033[?u' in data:
                         os.write(fd, b'\033[?0u')
                     stream.feed(data)
-        try:
-            if repair:
-                expect('Run /role model reset engineer')
-                expect('Remove incompatible engineer override?', b'/role model reset engineer\r')
-                os.write(fd, b'\x1b')
-                time.sleep(.25)
-                self.assertEqual(json.loads(path.read_text()), stale)
-                os.write(fd, b'/role model reset engineer\r')
-                time.sleep(.5)
-                expect('Removed engineer override.', b'\r')
-                expect('Run /role model reset tester')
-                expect('Remove incompatible tester override?', b'/role model reset tester\r')
-                expect('Removed tester override.', b'\r')
-                self.assertEqual(json.loads(path.read_text()), {'reviewer': stale['reviewer']})
-                expect('Role blocked', b'do not send this\r')
-                expect('Reloaded keybindings', b'/reload\r')
-                expect('engineer · claude-sonnet-5-6 · medium')
-                self.assertFalse((fixture.home / 'fixture-launch').exists())
-                self.assertFalse(fixture.s.requests)
-                return
-            expect('engineer · claude-sonnet-5-6 · medium')
-            expect('Role defaults (claude', b'/role model list\r')
-            expect('Save engineer', b'/role model engineer opus high\r')
-            expect('engineer · claude-opus-5-6 · high', b'\r')
-            self.assertEqual(json.loads(path.read_text())['engineer']['model'], 'claude-bridge/claude-opus-5-6')
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            expect('Save reviewer', b'/role model reviewer sol medium\r')
-            expect('Saved reviewer', b'\r')
-            self.assertIn('engineer · claude-opus-5-6 · high', '\n'.join(screen.display))
-            expect('Run the role benchmark?', b'/role benchmark\r')
-            expect('12 new requests maximum')
-            expect('engineer: claude-bridge/claude-opus-5-6 high')
+        return fd, screen, proc, expect
+
+    def role_steps(self, repair, fixture, fd, screen, expect, path, settings, original, stale):
+        if repair:
+            expect('Run /role model reset engineer')
+            expect('Remove incompatible engineer override?', b'/role model reset engineer\r')
             os.write(fd, b'\x1b')
             time.sleep(.25)
-            expect('Reset engineer', b'/role model reset engineer\r')
-            expect('Saved engineer: claude-bridge/claude-sonnet-5-6', b'\r')
-            self.assertNotIn('engineer', json.loads(path.read_text()))
+            self.assertEqual(json.loads(path.read_text()), stale)
+            os.write(fd, b'/role model reset engineer\r')
+            time.sleep(.5)
+            expect('Removed engineer override.', b'\r')
+            expect('Run /role model reset tester')
+            expect('Remove incompatible tester override?', b'/role model reset tester\r')
+            expect('Removed tester override.', b'\r')
+            self.assertEqual(json.loads(path.read_text()), {'reviewer': stale['reviewer']})
+            expect('Role blocked', b'do not send this\r')
+            expect('Reloaded keybindings', b'/reload\r')
+            expect('engineer · claude-sonnet-5-6 · medium')
             self.assertFalse((fixture.home / 'fixture-launch').exists())
             self.assertFalse(fixture.s.requests)
-            self.assertEqual(settings.read_text(), original)
-        finally:
-            proc.terminate()
-            proc.wait(timeout=8)
+            return
+        expect('engineer · claude-sonnet-5-6 · medium')
+        expect('/role model: see or change', b'/role\r')
+        expect('restore a default', b'/role model ')
+        expect('fable', b'engineer ')
+        expect('xhigh', b'opus ')
+        # Close the list, then clear the line. Sent together they read as one Alt chord.
+        for key in (b'\x1b', b'\x15'):
+            os.write(fd, key)
+            time.sleep(.25)
+        expect('Role defaults (claude', b'/role model list\r')
+        expect('Change: /role model ROLE MODEL EFFORT')
+        expect('Save engineer', b'/role model engineer opus high\r')
+        expect('engineer · claude-opus-5-6 · high', b'\r')
+        self.assertEqual(json.loads(path.read_text())['engineer']['model'], 'claude-bridge/claude-opus-5-6')
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        expect('Save reviewer', b'/role model reviewer sol medium\r')
+        expect('Saved reviewer', b'\r')
+        self.assertIn('engineer · claude-opus-5-6 · high', '\n'.join(screen.display))
+        expect('Run the role benchmark?', b'/role benchmark\r')
+        expect('12 new requests maximum')
+        expect('engineer: claude-bridge/claude-opus-5-6 high')
+        os.write(fd, b'\x1b')
+        time.sleep(.25)
+        expect('Reset engineer', b'/role model reset engineer\r')
+        expect('Saved engineer: claude-bridge/claude-sonnet-5-6', b'\r')
+        self.assertNotIn('engineer', json.loads(path.read_text()))
+        self.assertFalse((fixture.home / 'fixture-launch').exists())
+        # A switch that changes provider asks first, and cancelling leaves the role alone.
+        expect('Switch to frontend-design on openai/gpt-6.3-astra?', b'/role frontend-design\r')
+        os.write(fd, b'\x1b')
+        time.sleep(.25)
+        expect('engineer · claude-sonnet-5-6 · medium')
+        expect('Lead requires Herdr', b'/role orchestrator\r')
+        expect('Switch to frontend-design on openai/gpt-6.3-astra?', b'/role frontend-design\r')
+        expect('frontend-design · gpt-6.3-astra · high', b'\r')
+        self.assertFalse(fixture.s.requests)
+        self.assertEqual(settings.read_text(), original)
 
     def test_live_expand_and_resume(self):
         self.exercise(tidy=False)
@@ -244,10 +312,9 @@ class Fold(unittest.TestCase):
             self.assertIn('EDIT_PROOF', (fixture.work / 'page1').read_text())
             self.assertEqual(len(fixture.calls), 2)
             return
-        # An upgrade should be recoverable in the same TUI, without an answer
+        # Changed permissions should be recoverable in the same TUI, without an answer
         # or classifier request, and persist even if the user exits immediately.
-        source = fixture.agent / 'extensions/pi-harness/index.ts'
-        source.write_text(source.read_text() + '\n// new generation\n')
+        fixture.restrict()
         count = len(fixture.s.requests)
         terminal(122, '--session', path, recover=True)
         self.assertEqual(len(fixture.s.requests), count)

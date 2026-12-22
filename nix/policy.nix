@@ -9,10 +9,6 @@ let
   roles = profiles.roles.orchestrator.children;
   permission = "${extensions.permissions}/src/index.ts";
   guide = "${extensions.guidance}/skills/modern-web-guidance";
-  # Attribute names cannot carry store context. The Frontend definition retains the reference.
-  guideKey = builtins.unsafeDiscardStringContext guide;
-  documents = builtins.attrValues references ++ lib.optional (frontendDesign != null) frontendDesign;
-  readable = lib.genAttrs (map (file: builtins.unsafeDiscardStringContext "${file}") documents) (_: "allow");
   agent = name:
     let
       role = profiles.roles.${name};
@@ -89,30 +85,34 @@ let
   };
   # Application policy, NOT an OS boundary. Shell access still requires a decision.
   # The operator approves delegation to a writer, not each individual file edit.
+  # Keep store paths out: this file is the permission fingerprint for saved sessions.
+  # The last match wins and toJSON sorts keys, so "*" precedes every narrower pattern
+  # and "*/.claude/*" precedes the files inside it.
+  secrets = lib.genAttrs [
+    "*.env" "*.env.*" "*.pem" "*.key" "*/auth.json"
+    "*/.ssh/*" "*/.gnupg/*" "*/.aws/*" "*/.git/*" "*/.agents/*"
+    "*/.netrc" "*/.git-credentials" "*/.config/gh/hosts.yml"
+    "*/.claude.json*" "*/.claude/.credentials*" "*/.claude/backups/*"
+    "*/.pi/agent/mcp-oauth/*"
+  ] (_: "deny");
+  # Conversations and harness configuration need the operator, not the reviewer.
+  private = lib.genAttrs [
+    "*/.claude/projects" "*/.claude/projects/*" "*/.claude/history.jsonl"
+    "*/.claude/file-history/*" "*/.claude/paste-cache/*"
+    "*/.pi/agent/sessions" "*/.pi/agent/sessions/*" "*/.pi/agent/models.json"
+  ] (_: "ask");
   permissions = json "team-permissions.json" {
     authorizerChain = lib.optional autoMode "pi-automode";
     permission = {
       "*" = "ask";
-      path = {
-        "*" = "allow";
-        "*.env" = "deny";
-        "*.env.*" = "deny";
-        "*.pem" = "deny";
-        "*.key" = "deny";
-        "*/auth.json" = "deny";
-        "*/.ssh/*" = "deny";
-        "*/.gnupg/*" = "deny";
-        "*/.aws/*" = "deny";
-        "*/.git/*" = "deny";
-        "*/.pi/*" = "deny";
-        "*/.claude/*" = "deny";
-        "*/.agents/*" = "deny";
-      };
-      external_directory = "deny";
-      external_directory_read = { "*" = "deny"; } // readable // {
-        "${guideKey}/SKILL.md" = "allow";
-        "${guideKey}/guides" = "allow";
-        "${guideKey}/guides/*" = "allow";
+      path_read = { "*" = "allow"; } // private // secrets;
+      path_write = { "*" = "allow"; "*/.pi/*" = "ask"; "*/.claude/*" = "ask"; } // private // secrets;
+      external_directory = {
+        "*" = if autoMode then "ask" else "deny";
+        "/nix/store" = "allow";
+        "/nix/store/*" = "allow";
+        "/tmp" = "allow";
+        "/tmp/*" = "allow";
       };
       bash = "ask";
       read = "allow";

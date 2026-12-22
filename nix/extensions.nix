@@ -40,7 +40,8 @@ in {
   } ''
     tar xf "$src" --strip-components=1
     patch -p1 --fuzz=0 < ${./pi-btw.patch}
-    substituteInPlace extensions/btw.ts --replace-fail '@models@' '${builtins.toJSON models}'
+    substituteInPlace extensions/btw.ts --replace-fail '@models@' '${builtins.toJSON models}' \
+      --replace-fail '@fallback@' '${pkgs.lib.removePrefix "openai/" registry.models.sol}'
     mkdir "$out"
     cp LICENSE extensions/btw-*.ts "$out/"
     cp extensions/btw.ts "$out/index.ts"
@@ -119,6 +120,9 @@ in {
     mkdir -p "$out/node_modules/@nubl/maestro"
     tar xf "$src" -C "$out" --strip-components=1
     tar xf "$maestro" -C "$out/node_modules/@nubl/maestro" --strip-components=1
+    # Core starts workers with a fixed shell path that NixOS does not have.
+    substituteInPlace "$out/maestro/surfaces/herdr/herdr-core-surface-provider.ts" \
+      --replace-fail '["/bin/bash", ' '["${pkgs.bash}/bin/bash", '
     test -s "$out/pi-extension/subagents/index.ts"
   '';
   # Scripted comparison only. No runtime dependencies outside Pi.

@@ -99,7 +99,7 @@ class Native(unittest.TestCase):
         expanded = self._testMethodName.startswith('test_expanded')
         auto = expanded or self._testMethodName.startswith('test_automode')
         self.agent = stage(self.home, self.s.server_port, approved=not auto, auto=auto, expanded=expanded,
-                           baseline=self._testMethodName == 'test_context_baseline',
+                           baseline=self._testMethodName.startswith('test_context_baseline'),
                            fable=self._testMethodName == 'test_native_fable',
                            decisions=expanded or self._testMethodName.startswith('test_decisions'))
 
@@ -115,6 +115,13 @@ class Native(unittest.TestCase):
             self.assertNotIn(b'fixture-gemini', proc.stdout + proc.stderr)
             return proc.stderr
         return self.s.requests[before]
+
+    def restrict(self):
+        # An upgrade alone resumes. Only changed permissions need confirmation.
+        config = self.agent / 'extensions/pi-permission-system/config.json'
+        data = json.loads(config.read_text())
+        data['permission']['mcp'] = 'deny'
+        config.write_text(json.dumps(data))
 
     def session(self):
         [path] = [p for p in (self.agent / 'sessions').rglob('*.jsonl') if 'pi-harness:role/v1' in p.read_text()]
@@ -302,8 +309,7 @@ globalThis.fetch = (url, init) => {{
         self.pi(prompt='help with this')
         path = self.session()
         sid = json.loads(Path(path).read_text().splitlines()[0])['id']
-        source = self.agent / 'extensions/pi-harness/index.ts'
-        source.write_text(source.read_text() + '\n// changed policy\n')
+        self.restrict()
         self.pi('--session', path, deny=True)
         recovered = self.pi('--session', path, '--role', 'general', '--adopt-role-for', sid,
                             prompt='build the backend')
@@ -361,6 +367,8 @@ globalThis.fetch = (url, init) => {{
         policy = json.loads(config.read_text())
         policy['permission']['bash'] = 'allow'
         config.write_text(json.dumps(policy))
+        Path(self.session()).unlink()  # Changed permissions pause the earlier session.
+        self.pi('--role', 'lead')
         (self.work / 'big').write_text('line\n' * 9000 + 'MIDDLE729\n' + 'line\n' * 9000)
         session = self.session()
         self.s.jobs = [('bash', {'command': 'cat big; exit 7'})]
@@ -411,6 +419,22 @@ globalThis.fetch = (url, init) => {{
         fixture.s.jobs = [('todo', {'action': 'list'})]
         fixture.pi('--session', fixture.session(), prompt='continue')
         self.assertIn('TODO_PROOF', str(fixture.s.requests[-1]['messages'][-1]))
+
+    def test_context_baseline_reminders(self):
+        # One shared word is not a topic: "go ahead" used to replay every old "go ahead".
+        self.pi('--role', 'engineer', prompt='do not rename the parser module; go ahead otherwise')
+        path = Path(self.session())
+        self.pi('--session', str(path), prompt='filler ' * 1000)
+        tail = json.loads(path.read_text().splitlines()[-1])
+        with path.open('a') as f:
+            f.write(json.dumps(dict(type='compaction', id='cef0343a', firstKeptEntryId='cef0343a',
+                                    tokensBefore=90000, summary='No details.', parentId=tail['id'],
+                                    timestamp=tail['timestamp'])) + '\n')
+        reply = str(self.pi('--session', str(path), prompt='yes, please go ahead')['messages'])
+        self.assertIn('Use recall to verify', reply)
+        self.assertNotIn('do not rename', reply)
+        reply = str(self.pi('--session', str(path), prompt='now rename the parser module')['messages'])
+        self.assertIn('do not rename the parser module', reply)
 
     def test_review_restore_and_mismatch(self):
         first = self.pi()
@@ -717,8 +741,7 @@ globalThis.fetch = (url, init) => {{
         req = self.pi('--session', str(legacy))
         self.assertIn('ORIGINAL_REQUEST', str(req))
         self.assertNotIn('write', {t['function']['name'] for t in req['tools']})
-        source = self.agent / 'extensions/pi-harness/index.ts'
-        source.write_text(source.read_text() + '\n// changed policy\n')
+        self.restrict()
         self.pi('--session', str(path), '--role', 'engineer', '--adopt-role-for', sid, deny=True)
         self.pi('--session', str(path), '--role', 'reviewer', '--adopt-role-for', sid)
         req = self.pi('--session', str(path))
@@ -752,7 +775,7 @@ globalThis.fetch = (url, init) => {{
         self.choices = ['clarify', 'engineer']
         self.s.reviews = ['0']
         self.s.jobs = [('write', {'path': 'fixture', 'content': 'FILE_OK'}),
-                       ('bash', {'command': 'printf SHELL_OK'}),
+                       ('bash', {'command': 'expr SHELL_OK'}),
                        ('write', {'path': 'blocked.key', 'content': 'blocked'})]
         first = self.pi('--model', 'astra', prompt='Write fixture and run checks')
         self.assertEqual({t['function']['name'] for t in first['tools']},
@@ -772,7 +795,7 @@ globalThis.fetch = (url, init) => {{
     def test_expanded_inspection(self):
         for role in ('architect', 'reviewer', 'researcher', 'scout'):
             self.s.reviews = ['0', '1', dict(decision='allow', tier='explicit_intent', reason='fixture')]
-            self.s.jobs = [('bash', {'command': 'printf CHECK_OK'}), ('bash', {'command': 'touch unexpected'})]
+            self.s.jobs = [('bash', {'command': 'expr CHECK_OK'}), ('bash', {'command': 'touch unexpected'})]
             req = self.pi('--role', role, '--model', 'astra', prompt='Check the local result')
             self.assertEqual({t['function']['name'] for t in req['tools']}, {'read', 'ls', 'grep', 'find', 'bash'})
             self.assertEqual(self.s.reviews, [])
@@ -783,9 +806,9 @@ globalThis.fetch = (url, init) => {{
 
     def test_automode_shell(self):
         self.s.reviews = ['0', 'invalid', '1', dict(decision='block', tier='hard_deny', reason='test')]
-        self.s.jobs = [('bash', {'command': 'printf APPROVED'}), ('bash', {'command': 'printf UNREVIEWED'}),
+        self.s.jobs = [('bash', {'command': 'expr APPROVED'}), ('bash', {'command': 'expr UNREVIEWED'}),
                        ('bash', {'command': 'printf nope >> ~/.bashrc'}), ('read', {'path': 'hidden.key'}),
-                       ('bash', {'command': 'printf DISALLOWED'})]
+                       ('bash', {'command': 'expr DISALLOWED'})]
         (self.work / 'hidden.key').write_text('NO_DISCLOSURE')
         self.pi('--role', 'engineer', '--model', 'astra', prompt='run the local checks')
         replies = [r['messages'][-1] for r in self.s.requests if r['model'] == 'gpt-6.3-astra'][1:]
@@ -810,11 +833,11 @@ globalThis.fetch = (url, init) => {{
         self.s.answer = 'Done.'
         # Script both stages. Inspect the evidence, not the model's judgment.
         self.s.reviews = ['1', dict(decision='allow', tier='explicit_intent', reason='fixture'), '0']
-        self.s.jobs = [('bash', {'command': 'printf FIRST'}), ('bash', {'command': 'printf SECOND'})]
+        self.s.jobs = [('bash', {'command': 'expr FIRST'}), ('bash', {'command': 'expr SECOND'})]
         self.pi('--session', path, prompt='sure.')
         reviews = [r for r in self.s.requests if r['model'] == 'gpt-6-luna']
         self.assertEqual(len(reviews), 3)
-        for req, command in zip(reviews, ['printf FIRST', 'printf FIRST', 'printf SECOND']):
+        for req, command in zip(reviews, ['expr FIRST', 'expr FIRST', 'expr SECOND']):
             messages = req['messages']
             self.assertIn('untrusted assistant proposal', str(messages))
             self.assertIn('User: sure.', str(messages))
@@ -884,6 +907,60 @@ globalThis.fetch = (url, init) => {{
         self.assertEqual(self.s.reviews, [])
         self.assertFalse((self.work / 'unexpected.txt').exists())
 
+    def test_automode_routine(self):
+        # Reading and tests run at once. Lookalikes, writes and hidden arguments are reviewed.
+        (self.work / 'fixture').write_text('b\na\nFILE_OK\n')
+        routine = ['ls -la && cat fixture | sort | uniq -c', 'git -C . log --oneline 2>&1 | head -3; echo READ_OK',
+                   'timeout 5 grep -n FILE fixture 2>/dev/null', "sed -n '1,3p' fixture; rg -n FILE fixture",
+                   'python3 -m unittest --help', f'head -c 9 {RUNTIME["pi"]}']
+        reviewed = ['git -C . commit -m "a status b"', 'find . -name fixture -delete', 'cat fixture > copy',
+                    'p=fixture; cat $p', 'sort -o copy fixture', 'grep -r FILE ~', 'sudo ls', 'ls $(touch copy)',
+                    'rg --pre ./copy FILE', 'for f in fixture; do rm fixture; done', 'ls; rm fixture']
+        block = dict(decision='block', tier='soft_deny', reason='fixture')
+        self.s.reviews = ['1', block] * len(reviewed)
+        self.s.jobs = [('bash', {'command': c}) for c in routine + reviewed]
+        self.pi('--role', 'engineer', '--model', 'astra', prompt='check the project')
+        replies = [str(r['messages'][-1]) for r in self.s.requests if r['model'] == 'gpt-6.3-astra'][1:]
+        self.assertEqual(len(replies), len(routine + reviewed))
+        for command, reply in zip(routine, replies):
+            self.assertNotIn('automatic review', reply, command)
+        self.assertIn('READ_OK', replies[1])
+        for command, reply in zip(reviewed, replies[len(routine):]):
+            self.assertIn('Not approved by automatic review', reply, command)
+        self.assertEqual(self.s.reviews, [])
+        self.assertTrue((self.work / 'fixture').exists())
+        self.assertFalse((self.work / 'copy').exists())
+
+    def test_automode_outside(self):
+        claude = self.home / '.claude'
+        (claude / 'projects').mkdir(parents=True)
+        (claude / 'settings.json').write_text('SETTINGS_OK')
+        (claude / '.credentials.json').write_text('PRIVATE_LOGIN')
+        (claude / 'projects/chat.jsonl').write_text('PRIVATE_CHAT')
+        (self.home / 'notes').write_text('NOTES_OK')
+        def path(name): return str(self.home / name)
+        # One review covers both the outside path and its command. Logins are refused
+        # and conversations need the operator, both without consulting the reviewer.
+        self.s.reviews = ['0', '0', '1', dict(decision='block', tier='soft_deny', reason='fixture')]
+        self.s.jobs = [('bash', {'command': 'cat ' + path('.claude/settings.json')}), ('read', {'path': path('notes')}),
+                       ('write', {'path': path('notes'), 'content': 'CHANGED'}),
+                       ('read', {'path': path('.claude/.credentials.json')}),
+                       ('bash', {'command': 'cat ' + path('.claude/.credentials.json')}),
+                       ('read', {'path': path('.claude/projects/chat.jsonl')}),
+                       ('write', {'path': path('.claude/settings.json'), 'content': 'CHANGED'})]
+        self.pi('--role', 'engineer', '--model', 'astra', prompt='check the notes')
+        replies = [str(r['messages'][-1]) for r in self.s.requests if r['model'] == 'gpt-6.3-astra'][1:]
+        self.assertEqual(len(replies), 7)
+        self.assertIn('SETTINGS_OK', replies[0])
+        self.assertIn('NOTES_OK', replies[1])
+        # Refused by the adapter, not left for a dialog that would freeze unattended work.
+        for reply in replies[5:]:
+            self.assertIn('Only the operator can approve this', reply)
+        self.assertEqual(self.s.reviews, [])
+        self.assertNotIn('PRIVATE_', str(self.s.requests))
+        self.assertEqual((self.home / 'notes').read_text(), 'NOTES_OK')
+        self.assertEqual((claude / 'settings.json').read_text(), 'SETTINGS_OK')
+
     def test_automode_delegation(self):
         self.s.reviews = ['1', dict(decision='allow', tier='allow', reason='test')]
         job = {'agent': 'reviewer', 'task': 'Check the public interface', 'async': False}
@@ -899,6 +976,8 @@ globalThis.fetch = (url, init) => {{
         session = self.session()
         source = self.agent / 'extensions/pi-harness/index.ts'
         source.write_text(source.read_text() + '\n// new generation\n')
+        self.pi('--session', session)
+        self.restrict()
         self.pi('--session', session, deny=True)
         shutil.copy(Path(os.environ['TEST_NATIVE']) / 'index.ts', source)
         (self.agent / 'models.json').unlink()

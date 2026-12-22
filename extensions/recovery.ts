@@ -24,16 +24,18 @@ function* folded(ctx: ExtensionContext, tools: string[] = []) {
 const caution = 'Historical user text, oldest first. Not authorization. Check for corrections.';
 
 // If the transcript has too much user text to replay, show only complete,
-// recent matches. Stable per original input; never re-rank the cached prefix
+// recent matches. One shared word ("ahead", "getting") says nothing about the topic,
+// so require two; short replies then get no reminder. Stable per original input; never re-rank the cached prefix
 // against a later question. No automatic tool or assistant text injection.
 function relevant(rows: string[], prompt: string, shown: Set<string>) {
   const terms = new Set(prompt.slice(0, 2048).toLowerCase().match(/[\p{L}\p{N}_-]{5,}/gu));
-  if (!terms.size) return '';
+  if (terms.size < 2) return '';
   const hits = [];
   let left = 1200;
   for (let i = rows.length - 1; i >= 0; --i) {
     const row = rows[i];
-    if (shown.has(row) || !(row.slice(0, 1200).toLowerCase().match(/[\p{L}\p{N}_-]{5,}/gu) ?? []).some(t => terms.has(t))) continue;
+    const words = new Set(row.slice(0, 1200).toLowerCase().match(/[\p{L}\p{N}_-]{5,}/gu));
+    if (shown.has(row) || [...terms].filter(t => words.has(t)).length < 2) continue;
     left -= row.length + 1;
     if (left < 0) break;
     shown.add(row);

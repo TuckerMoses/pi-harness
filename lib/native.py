@@ -16,6 +16,7 @@ from profiles import PROFILES, RUNTIME, route
 
 CATALOG = PROFILES['models']
 WORKERS = PROFILES['roles']['orchestrator']['children']
+EFFORTS = ('low', 'medium', 'high', 'xhigh')
 
 
 def model_id(value, bridge):
@@ -43,7 +44,7 @@ def read_overrides():
 def role_default(name, selection, bridge, panes):
     if not isinstance(selection, dict) or set(selection) != {'model', 'effort'}:
         raise ValueError('invalid role defaults')
-    if not isinstance(selection['model'], str) or selection['effort'] not in ('low', 'medium', 'high', 'xhigh'):
+    if not isinstance(selection['model'], str) or selection['effort'] not in EFFORTS:
         raise ValueError('expected a model and low, medium, high or xhigh')
     model = model_id(selection['model'], bridge and name != 'user')
     spec = PROFILES['roles'][name]
@@ -165,14 +166,21 @@ def select(request):
         profile['tools'] = [name for name in profile['tools'] if name not in ('subagents_enable', 'subagent_supervisor')]
         if request.get('panes'):
             profile['tools'].remove('bg_wait')
-            profile['prompt'] = profile['prompt'].replace('agent, task and async', 'agent, name and task')
+            profile['prompt'] = profile['prompt'].replace(
+                'agent, task and async', 'agent, name and task, plus optional model and thinking').replace(
+                'Never override models,\npermissions,', 'Never override\npermissions,')
+            names = [k for k, v in CATALOG.items() if request.get('fable') or v.startswith('openai/')]
+            profile['prompt'] += (' Workers start on their role defaults. When an assignment clearly needs more or less, '
+                                  f"set model ({', '.join(names)}) and thinking ({', '.join(EFFORTS)}) for that launch.")
     if profile['role'] in ('frontend', 'frontend-design'):
         profile['prompt'] += ' Read the offline modern web guide when relevant: ' + RUNTIME['extensions']['guidance']
-    # A session choice never changes the role, its packages or any child's model.
+    # A session choice never changes the role, its packages or any role's default. The
+    # orchestrator's choice for one worker arrives as that worker's launch selection.
     selection = request.get('selection', {})
     profile.update(data['roles'][profile['role']])
-    if request.get('child') and not request.get('restoring') and selection:
-        raise ValueError('worker selections are fixed')
+    if request.get('child') and not request.get('restoring') and selection and (
+            selection.get('model') not in CATALOG.values() or selection.get('effort') not in EFFORTS):
+        raise ValueError('invalid worker selection')
     model = model_id(selection.get('model', profile['model']), request.get('fable'))
     # The bridge's SDK sets its own version in Pi's process on the first Claude request.
     if model.startswith('claude-bridge/') and any(

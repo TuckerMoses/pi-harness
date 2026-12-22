@@ -21,6 +21,13 @@ in pkgs.runCommand "pi-permission-system-54.1.0" {} (''
   mkdir -p "$out/node_modules/${name}"
   tar -xf ${file} -C "$out/node_modules/${name}" --strip-components=1
 '') deps) + ''
+  # Upstream never lets an authorizer allow a path outside the workspace. Automatic
+  # review is meant to decide those, so relax that family only. The path family, which
+  # holds credentials and conversations, stays beyond the reviewer.
+  substituteInPlace "$out/src/authority/delegation-envelope.ts" --replace-fail '  "external_directory",
+  "path",
+' '  "path",
+'
   test -s "$out/node_modules/tree-sitter-bash/tree-sitter-bash.wasm"
   test -s "$out/node_modules/web-tree-sitter/web-tree-sitter.wasm"
 '')

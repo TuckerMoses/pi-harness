@@ -131,7 +131,7 @@ in {
       }
       // lib.optionalAttrs panes {
         ".pi/agent/herdr-agents/config.json".text = builtins.toJSON {
-          herdr.backend = "legacy";
+          herdr.backend = "auto"; # Herdr Core in the app's terminals, else the classic CLI.
           spawning.maxDepth = 1;
           persistent.maxAgents = 2;
         };

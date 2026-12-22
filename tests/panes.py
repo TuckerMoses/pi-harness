@@ -9,8 +9,25 @@ import time
 from http.server import ThreadingHTTPServer
 
 
+CORE = os.environ.get('PANES_CORE') == '1'
+
+
+def hc(*args, raw=False):
+    p = subprocess.run(['herdr-core', args[0], *([] if raw or args[0] == 'server' else ['--json']), *args[1:]], text=True, capture_output=True, timeout=40)
+    if p.returncode:
+        raise RuntimeError(f'hc {args[0]}: {p.stderr[-600:]}')
+    return p.stdout if raw or args[0] == 'server' else json.loads(p.stdout or 'null')
+
+
 def sandbox():
     home = Path.home()
+    if CORE:
+        # A private mount, network and PID namespace: the operator's Core socket is not there.
+        if (home != Path('/tmp/test') or os.getenv('HC_TERMINAL_ID') or Path('/run/user').exists() or
+                not os.environ['XDG_RUNTIME_DIR'].startswith('/tmp/test/') or (home / '.pi').exists()):
+            raise RuntimeError('requires the sealed Core sandbox')
+        hc('server', 'start')
+        return home
     if (os.environ.get('HIGHWIND_SANDBOX') != '1' or home.parent != Path('/tmp') or
             not home.name.startswith('dfs.') or os.getenv('HERDR_ENV') or os.getenv('HERDR_SOCKET_PATH') or
             (home / '.pi/agent/auth.json').exists()):
@@ -94,13 +111,14 @@ if __name__ == '__main__':
                 call = 'subagent', {'name': 'Scout', 'agent': 'scout', 'task': 'TRACE_PARITY'}
             if mixed and model == 'gpt-6.3-astra' and 'SCOUT_REPORT' in text and not server.sent:
                 server.sent = True
-                call = 'subagent', {'name': 'Engineer', 'agent': 'engineer', 'task': 'VERIFY_CLAUDE'}
+                call = 'subagent', {'name': 'Engineer', 'agent': 'engineer', 'task': 'VERIFY_CLAUDE',
+                                    'model': 'opus', 'thinking': 'high'}  # Not the role default.
             if model == 'gpt-6.2-sol':
                 if 'OWNER_TO_SCOUT' not in text:
                     scout(reset=True)  # Existing child must keep its selected model.
                     # Hold a real in-flight request until the operator sends a steer.
                     release.wait(12)
-                    call = ('bash', {'command': 'printf CHECK_PANE'}) if expanded else ('read', {'path': 'fixture.txt'})
+                    call = ('bash', {'command': 'expr CHECK_PANE'}) if expanded else ('read', {'path': 'fixture.txt'})
                 elif expanded and sum(m == model for m, _, _ in server.history) == 2:
                     assert any(m['role'] == 'tool' and 'CHECK_PANE' in str(m['content']) for m in req['messages'])
                 elif 'SCOUT_REPORT' in text and sum(m == model for m, _, _ in server.history) == 3:
@@ -126,25 +144,46 @@ if __name__ == '__main__':
         (agent / 'extensions/herdr-agent-state.ts').symlink_to(RUNTIME['herdr'])
         (agent / 'herdr-agents').mkdir()
         (agent / 'herdr-agents/config.json').write_text(json.dumps({
-            'herdr': {'backend': 'legacy'}, 'spawning': {'maxDepth': 1}, 'persistent': {'maxAgents': 2},
+            'herdr': {'backend': 'auto'}, 'spawning': {'maxDepth': 1}, 'persistent': {'maxAgents': 2},
         }))
         settings = json.loads((agent / 'settings.json').read_text())
         settings.update(defaultProvider='openai', defaultModel='gpt-6.3-astra', lastChangelogVersion='1.10.0')
         (agent / 'settings.json').write_text(json.dumps(settings))
-        pane = herdr('workspace', 'create')['root_pane']['pane_id']
+        if CORE:
+            started = hc('run', '--bg', '--name', 'mainprobe', '--no-parent', 'pi')
+            pane = started.get('terminal', started)['address']
+        else:
+            pane = herdr('workspace', 'create')['root_pane']['pane_id']
         prefix = pane.split(':')[0] + ':'
 
-        def panes():
+        def panes(*finished):
+            if CORE:
+                listed = hc('ls', *finished)
+                return [dict(pane_id=t['address'], agent_status='working')  # The fixture request shows the real state.
+                        for t in (listed['terminals'] if isinstance(listed, dict) else listed)]
             return [p for p in herdr('pane', 'list')['panes'] if p['pane_id'].startswith(prefix)]
 
+        def prompt(target, text):
+            if not CORE:
+                return herdr('agent', 'prompt', target, text)
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    return hc('send', target, text)
+                except RuntimeError as error:  # Core types nothing until a new terminal settles.
+                    if 'still starting' not in str(error) or time.monotonic() > deadline:
+                        raise
+                time.sleep(.3)
+
         try:
-            time.sleep(1)
-            herdr('agent', 'start', 'mainprobe', '--kind', 'pi', '--pane', pane)
-            herdr('agent', 'prompt', 'mainprobe', 'Coordinate the project. PARENT_PRIVATE')
+            time.sleep(5 if CORE else 1)
+            if not CORE:
+                herdr('agent', 'start', 'mainprobe', '--kind', 'pi', '--pane', pane)
+            prompt(pane if CORE else 'mainprobe', 'Coordinate the project. PARENT_PRIVATE')
             child = wait(lambda: next((p['pane_id'] for p in panes() if p['pane_id'] != pane and
                                       p.get('agent_status') == 'working' and any(
                                           m == 'gpt-6.2-sol' for m, _, _ in server.history)), None))
-            herdr('agent', 'prompt', child, 'OWNER_TO_SCOUT')
+            prompt(child, 'OWNER_TO_SCOUT')
             time.sleep(.6)
             release.set()
             wait(lambda: any('SCOUT_REPORT' in flags and m == 'gpt-6.3-astra' for m, _, flags in server.history))
@@ -156,14 +195,17 @@ if __name__ == '__main__':
                        for tools, flags in workers)
             if mixed:
                 wait(lambda: (home / 'fixture-launch').exists())
-                assert (home / 'fixture-model').read_text() == 'claude-sonnet-5-6'
-                assert (home / 'fixture-launch').read_text() == 'medium'
-                print('PASS: mixed preset launched a scripted Sonnet 5.6 medium Engineer')
+                assert (home / 'fixture-model').read_text() == 'claude-opus-5-6'
+                assert (home / 'fixture-launch').read_text() == 'high'
+                assert native.defaults(True, True)['roles']['engineer'] == {
+                    'model': 'claude-bridge/claude-sonnet-5-6', 'effort': 'medium'}
+                print('PASS: the lead launched a scripted Opus 5.6 high Engineer without changing its default')
             assert server.reviews == int(auto) + int(expanded) + int(mixed and auto)
             print('PASS: isolated owner-to-child and child-to-parent delivery, auto reviews:', server.reviews)
         except Exception:
-            for item in panes():
-                print(herdr('pane', 'read', item['pane_id'], '--source', 'recent-unwrapped', '--lines', '40', raw=True)[-1700:])
+            for item in panes(*['--all'] * CORE):
+                print(hc('read', item['pane_id'], raw=True)[-1700:] if CORE else
+                      herdr('pane', 'read', item['pane_id'], '--source', 'recent-unwrapped', '--lines', '40', raw=True)[-1700:])
             raise
         finally:
             release.set()

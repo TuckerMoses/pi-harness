@@ -5,8 +5,9 @@ from profiles import PROFILES, RUNTIME, resolve
 
 
 LEAD = '''You are coordinating a trusted project. Establish acceptance criteria and inspect the working tree first.
-Keep one writer at a time. Delegate with subagent using ONLY agent, task and async; ask the operator to approve
-an explicit role, purpose, files and stop condition. Use fresh contexts in this directory. Never override models,
+Keep one writer per working tree; run independent writers in parallel only in separate Git worktrees that you create,
+and integrate them yourself. Delegate with subagent using ONLY agent, task and async. Give every assignment an explicit
+purpose, absolute paths, write scope, checks and stop condition. Use fresh contexts in this directory. Never override models,
 permissions, tools, cwd or context. No workflows, background schedules, recursive delegation or external agents.
 Use frontend-design for a visual brief, frontend (Frontend Architect) for UI code and integration.
 Engineer, Frontend Architect and Tester can edit files. Pass the contract, not the solution, to Tester.

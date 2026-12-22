@@ -98,10 +98,16 @@
 -  pi.sendMessage(message);
 +  // Visible custom entries never enter the main prompt, queue or compaction input.
 +  pi.appendEntry(BTW_MESSAGE_TYPE, details);
-@@ -2366,0 +2320,3 @@
-+    if (!ctx.model || !supported(ctx, ctx.model) || (btwModelOverride && !supported(ctx, btwModelOverride))) {
+@@ -2366,0 +2320,9 @@
++    // Side sessions cannot load the Claude bridge, so Claude sessions ask Sol instead.
++    const claude = ctx.model?.provider === 'claude-bridge';
++    const main = claude ? ctx.modelRegistry.find('openai', '@fallback@') : ctx.model;
++    const chosen = btwModelOverride ?? main;
++    if (!chosen || !supported(ctx, chosen)) {
 +      return { model: null, source: 'none', configuredOverride: null, fallbackReason: 'BTW requires a supported OpenAI subscription model.' };
 +    }
++    if (claude && !btwModelOverride)
++      return { model: chosen, source: 'main', configuredOverride: null, fallbackReason: 'Claude sessions send side questions to OpenAI.' };
 @@ -2377,17 +2333 @@
 -      const fallbackReason = ctx.model
 -        ? `Configured BTW model ${formatModelRef(btwModelOverride)} has no credentials. Falling back to main model ${formatModelRef(
@@ -121,7 +127,7 @@
 -        };
 -      }
 +      const fallbackReason = 'BTW model credentials unavailable.';
-@@ -2504,10 +2444,2 @@
+@@ -2504,10 +2444,4 @@
 -    const sources = mode === "readonly" ? [] : await readBtwExtensionSources({
 -      cwd: ctx.cwd,
 -      agentDir,
@@ -132,6 +138,8 @@
 -      agentDir,
 -      projectTrusted: ctx.isProjectTrusted(),
 -    });
++    if (mode !== 'tangent' && (ctx.getContextUsage()?.tokens ?? 0) > settings.model.contextWindow - 32768)
++      throw Error(`This conversation is too large for ${settings.model.id}. Use /btw:tangent, or /compact first.`);
 +    const sources: string[] = [];
 +    const providerSources: string[] = [];
 @@ -2532,2 +2464 @@

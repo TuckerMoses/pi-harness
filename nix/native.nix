@@ -15,8 +15,10 @@ let
     export PI_HARNESS_RUNTIME=${runtime}
     exec ${pkgs.python3}/bin/python3 -EB ${src}/native_fable.py "$@"
   '';
-  # Pin executable and settings sources. Never request paid long context.
-  catalog = (builtins.fromJSON (builtins.readFile ../lib/profiles.json)).models;
+  # Pin executable and settings sources. Never request paid long context: 5.6 includes
+  # 1M without a surcharge, Fable stays at 200k.
+  profiles = builtins.fromJSON (builtins.readFile ../lib/profiles.json);
+  catalog = profiles.models;
   ids = builtins.toJSON (map (pkgs.lib.removePrefix "claude-bridge/")
     (builtins.filter (pkgs.lib.hasPrefix "claude-bridge/") (builtins.attrValues catalog)));
   small = builtins.toJSON (builtins.filter (id: !pkgs.lib.hasSuffix "-5-6" id) (builtins.fromJSON ids));
@@ -36,6 +38,11 @@ let
       --replace-fail '@service@' '${extensions.permissions}/src/service.ts' \
       --replace-fail '@automode@' '${extensions.automode}/extensions/auto-mode.ts'
   '';
+  # What each role may do, not its prompt or model.
+  grants = builtins.hashString "sha256" (builtins.toJSON {
+    inherit (profiles) capabilities;
+    roles = builtins.mapAttrs (_: role: { inherit (role) capabilities; children = role.children or []; }) profiles.roles;
+  });
   lookup = pkgs.writeShellScript "pi-role-lookup" ''
     export PI_HARNESS_RUNTIME=${runtime}
     exec ${pkgs.python3}/bin/python3 -EB ${src}/native.py
@@ -49,6 +56,11 @@ in pkgs.runCommand "pi-native-roles" {} ''
     --replace-fail '@reviewClaude@' '${builtins.toJSON reviewClaude}' \
     --replace-fail '@auto@' '${if autoMode then "${auto}" else ""}' \
     --replace-fail '@expanded@' '${builtins.toJSON expandedRoles}' \
+    --replace-fail '@grants@' '${grants}' \
+    --replace-fail '@choices@' '${builtins.toJSON {
+      roles = builtins.attrNames profiles.roles;
+      catalog = pkgs.lib.filterAttrs (_: id: bridge != null || pkgs.lib.hasPrefix "openai/" id) catalog;
+    }}' \
     --replace-fail '@context@' '${builtins.toJSON context}' \
     --replace-fail '@fable@' '${if bridge == null then "" else "${fable}/src/index.ts"}' \
     --replace-fail '@lookup@' '${lookup}' \

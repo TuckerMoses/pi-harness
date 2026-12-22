@@ -39,13 +39,17 @@ class Btw(unittest.TestCase):
             (agent / 'models.json').write_text(json.dumps({'providers': {'openai': {
                 'apiKey': 'offline', 'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
                 'models': [{'id': 'gpt-6.2-sol', 'api': 'openai-completions', 'reasoning': True}],
+            }, 'claude-bridge': {
+                'apiKey': 'offline', 'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
+                'models': [{'id': 'claude-opus-5-6', 'api': 'openai-completions', 'reasoning': True}],
             }}}))
-            log = home / 'session.jsonl'
 
-            async def run(approved):
+            async def run(approved, main='openai/gpt-6.2-sol'):
+                provider, model = main.split('/')
+                log = home / f'{model}-{approved}.jsonl'
                 proc = await asyncio.create_subprocess_exec(
-                    RUNTIME['pi'], '--mode', 'rpc', '--session', str(log), '--provider', 'openai',
-                    '--model', 'gpt-6.2-sol', '--no-tools', cwd=home,
+                    RUNTIME['pi'], '--mode', 'rpc', '--session', str(log), '--provider', provider,
+                    '--model', model, '--no-tools', cwd=home,
                     env=dict(HOME=tmp, PATH=os.environ['PATH'], PI_OFFLINE='1'),
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
 
@@ -74,6 +78,7 @@ class Btw(unittest.TestCase):
                     await send('prompt', message='/btw SIDE_ONLY', streamingBehavior='steer')
                     while len(server.history) < 2:
                         await asyncio.sleep(.05)
+                    self.assertEqual([r['model'] for r in server.history], [model, 'gpt-6.2-sol'])
                     self.assertIn('MAIN_ONLY', str(server.history[1]))
                     self.assertIn('SIDE_ONLY', str(server.history[1]))
                     self.assertFalse(server.history[1].get('tools'))
@@ -119,6 +124,9 @@ class Btw(unittest.TestCase):
                                .replace('!modelRuntime.isUsingOAuth(model.provider)', 'false')
                                .replace('modelsPath: null', 'modelsPath: undefined'))
                 asyncio.run(asyncio.wait_for(run(True), 18))
+                server.history.clear()
+                server.release.clear()
+                asyncio.run(asyncio.wait_for(run(True, 'claude-bridge/claude-opus-5-6'), 18))
             finally:
                 server.release.set()
                 server.shutdown()
