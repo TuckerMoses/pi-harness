@@ -227,7 +227,8 @@ def select(request):
     compaction = settings.get('compaction', {})
     override = compaction.get('modelOverrides', {}).get(model, {})
     profile['reserve'] = override.get('reserveTokens', compaction.get('reserveTokens', 16384))
-    profile['models'] = [model, *(data['roles'][role]['model'] for role in profile['children'])]
+    # Only what this session itself uses. The extension checks a worker's model when Lead starts it.
+    profile['models'] = [model]
     if expanded and request.get('child') and CATALOG['luna'] not in profile['models']:
         profile['models'].append(CATALOG['luna'])
     check_models(profile['models'])

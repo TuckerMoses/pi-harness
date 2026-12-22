@@ -30,12 +30,38 @@ let
         --replace-fail 'if (MEASURED_ONE_M.has(modelId)) {' 'if (modelId === "claude-opus-5-6" || modelId === "claude-sonnet-5-6") return { cliModelId: modelId, contextWindow: ONE_M_CONTEXT };
           if (MEASURED_ONE_M.has(modelId)) {'
       substituteInPlace src/index.ts \
+        --replace-fail 'import { bundledClaudeExecutable,' 'import { stopReason, bundledClaudeExecutable,' \
         --replace-fail 'for await (const message of sdkQuery) {' 'for await (const message of sdkQuery) {
-          if ((message.type === "system" && message.subtype === "init" && message.model !== model.id) ||
-              (message.type === "stream_event" && message.event.type === "message_start" && message.event.message.model !== model.id) ||
-              (message.type === "assistant" && message.message.model !== model.id) ||
-              (message.type === "rate_limit_event" && (message.rate_limit_info.isUsingOverage || message.rate_limit_info.status === "rejected")))
-            throw new Error("Claude subscription or exact model mismatch");'
+          const stopped = stopReason(message, model.id);
+          if (stopped) throw new Error(stopped);'
+      # Only fixed wording, model IDs and the SDK's own reason codes: Claude's text can name the
+      # account. No phrase here may match Pi's list of errors to retry.
+      cat >> src/cc-child.ts <<'EOF'
+
+      /** Why this message must stop the request, or undefined. */
+      export function stopReason(message: any, model: string): string | undefined {
+        const code = (value: unknown) => typeof value === "string" && /^[a-z_]+$/.test(value) ? value.replace(/_/g, " ") : "no reason given";
+        if (message.type === "rate_limit_event") {
+          const info = message.rate_limit_info;
+          if (!info.isUsingOverage && info.status !== "rejected") return;
+          // Unix seconds.
+          const resets = Number.isFinite(info.resetsAt) ? ", resets " + new Date(info.resetsAt * 1000)
+            .toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "";
+          const limit = "(" + code(info.rateLimitType) + resets + ")";
+          return info.isUsingOverage ? "Claude stopped: plan limit reached and Claude is using paid overage " + limit
+            : "Claude stopped: subscription usage limit reached " + limit;
+        }
+        const served = message.type === "system" && message.subtype === "init" ? message.model
+          : message.type === "stream_event" && message.event.type === "message_start" ? message.event.message.model
+          : message.type === "assistant" ? message.message.model : model;
+        if (served === model) return;
+        // Claude Code reports its own failures as a reply from this placeholder model.
+        const plain: Record<string, string> = { overloaded: "service busy", server_error: "service fault", rate_limit: "usage limit" };
+        if (served === "<synthetic>") return "Claude stopped: Claude Code reported an error instead of a reply (" +
+          (plain[message.error] ?? code(message.error)) + ")";
+        return "Claude stopped: wrong model. Requested " + model + ", got " + served;
+      }
+      EOF
       ${pkgs.jq}/bin/jq --slurpfile manifest package.json '
         .version = $manifest[0].version | .packages[""] = $manifest[0] |
         .packages |= with_entries(select(.value.dev != true and .value.optional != true)) |

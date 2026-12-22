@@ -15,6 +15,7 @@ import sys
 import termios
 import time
 import unittest
+from unittest.mock import patch
 
 import pyte
 import test_native
@@ -212,6 +213,170 @@ class Recovery(unittest.TestCase):
         requests, error = self.run_pi(*command[1:])
         self.assertTrue(requests, error)
 
+    def compact(self, path, summary='Earlier work.', keep=None):
+        """Append a compaction. Pi does not know the context size until the next reply."""
+        tail = json.loads(path.read_text().splitlines()[-1])
+        with path.open('a') as out:
+            out.write(json.dumps(dict(type='compaction', id='cef0343a', firstKeptEntryId=keep or 'cef0343a',
+                                      tokensBefore=90000, summary=summary, parentId=tail['id'],
+                                      timestamp=tail['timestamp'])) + '\n')
+
+    def test_unusable_model_after_compaction(self):
+        path = self.claude()
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        next(r for r in rows if r.get('customType') == 'pi-harness:selection/v1')['data']['model'] = 'openai/gpt-0-gone'
+        copy = self.f.home / 'compacted.jsonl'
+
+        def save(tokens=None):
+            if tokens:
+                last = next(r['message'] for r in reversed(rows) if r.get('message', {}).get('role') == 'assistant')
+                last['usage'].update(input=tokens, totalTokens=tokens)
+            copy.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        first = next(r['id'] for r in rows if r.get('message', {}).get('role') == 'user')
+        save()
+        self.compact(copy, keep=first)
+        self.assertEqual(self.recover(copy, blocked=True)['model'], 'gpt-6.2-sol')
+        # An estimate is still a limit: a summary too large for the window is refused.
+        save()
+        self.compact(copy, summary='x' * 600_000, keep=first)
+        requests, error = self.run_pi('--session', str(copy), '--model', 'sol')
+        self.assertFalse(requests)
+        self.assertIn('context too small', error)
+        # Too large for the role's default: name an enabled model that can hold it, or say there is none.
+        save(300_000)
+        requests, error = self.run_pi('--session', str(copy))
+        self.assertFalse(requests)
+        self.assertIn('--model claude-bridge/claude-opus-5-6', error)
+        save(2_000_000)
+        requests, error = self.run_pi('--session', str(copy))
+        self.assertFalse(requests)
+        self.assertIn('too large for every enabled model', error)
+
+    def test_unsupported_role_record(self):
+        path = self.saved()
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        role = next(r for r in rows if r.get('customType') == 'pi-harness:role/v1')
+        original, copy = role['data'], self.f.home / 'newer.jsonl'
+        role['customType'] = 'pi-harness:role/v2'
+
+        def save(data):
+            role['data'] = data
+            copy.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        # The record claims a writer. Recovery must not believe it.
+        for data in (dict(original, role='orchestrator'), None):
+            with self.subTest(data=data):
+                save(data)
+                tools = self.recover(copy, blocked=True)['tools']
+                self.assertEqual({t['function']['name'] for t in tools}, {'read', 'ls', 'grep', 'find'})
+        save(dict(original, child=True))
+        requests, error = self.run_pi('--session', str(copy), '--role', 'reviewer', '--adopt-role-for', rows[0]['id'])
+        self.assertFalse(requests)
+        self.assertIn('Unsupported worker record', error)
+        save(dict(original, role='orchestrator'))
+        expect = self.tui('--session', str(copy))
+        expect('/role recover general')
+        expect('Resume as scout', b'/role recover scout\r')
+        expect('Recovered scout', b'\r')
+
+    def mixed(self):
+        """Claude and OpenAI defaults with Herdr workers, in a terminal that is not Herdr."""
+        with patch.dict(os.environ, TEST_FABLE_NATIVE=os.environ['TEST_MIXED']):
+            f = self.fixture('test_native_fable')
+        claude_cli(f.home / '.local/bin/claude')
+        runtime = f.home / 'runtime.json'
+        runtime.write_text(json.dumps(dict(json.loads(runtime.read_text()), modelPreset='claude', panes=True,
+                                           claudeEnabled=True)))
+        self.default_model()
+        return f
+
+    def default_model(self):
+        settings = self.f.agent / 'settings.json'
+        settings.write_text(json.dumps(dict(json.loads(settings.read_text()), defaultProvider='openai',
+                                            defaultModel='gpt-6-luna')))
+
+    def test_lead_outside_herdr(self):
+        f = self.mixed()
+        f.pi('--role', 'engineer', '--model', 'astra', prompt=FIRST)
+        path = Path(f.session())
+        path.write_text(path.read_text().replace('"engineer"', '"orchestrator"'))  # Saved inside Herdr.
+        requests, error = self.run_pi('--session', str(path))
+        self.assertTrue(requests, error)
+        self.assertIn('Delegation needs Herdr', error)
+        self.assertIn(FIRST, str(requests[0]['messages']))
+        self.assertIn('Own scope, budget', str(requests[0]['messages']))
+        tools = {t['function']['name'] for t in requests[0]['tools']}
+        self.assertIn('write', tools)
+        self.assertNotIn('subagent', tools)
+        expect = self.tui('--session', str(path))
+        expect('orchestrator · gpt-6.3-astra')
+        expect('Switched from orchestrator to frontend-design', b'/role frontend-design\r')
+
+    def test_mistyped_role_changes_nothing(self):
+        self.fixture()
+        self.default_model()
+        expect = self.tui()
+        expect('Role: auto')
+        expect('Role unchanged', b'/role enginer\r')
+        expect('scout · gpt-6-luna · low', b'/role scout\r')
+
+    def test_provisional_retries_after_failed_classification(self):
+        f = self.fixture('test_decisions_provisional')
+        f.router()
+
+        async def refused(pi, text):
+            count = len(pi.notes)
+            await pi.send('prompt', message=text)
+            while not any('Auto role blocked' in note for note in pi.notes[count:]):
+                await pi.send('get_state')
+
+        async def check():
+            f.choices = ['general', 429, 'engineer']
+            async with Rpc(f) as pi:
+                await pi.prompt('help me')
+                await refused(pi, 'build the parser')
+                self.assertEqual(len(f.s.requests), 1)
+                await pi.prompt('build the parser')
+                self.assertIn('write', {t['function']['name'] for t in f.s.requests[-1]['tools']})
+            self.assertEqual((len(f.calls), len(f.s.requests)), (3, 2))
+            # Without any role there is nothing to fall back to: stay closed, and stop asking.
+            f.choices = [429]
+            async with Rpc(f) as pi:
+                await refused(pi, 'build the parser')
+                await refused(pi, 'build the parser')
+            self.assertEqual((len(f.calls), len(f.s.requests)), (4, 2))
+        asyncio.run(asyncio.wait_for(check(), 40))
+
+    def test_provisional_provider_change_is_confirmed(self):
+        f = self.mixed()
+        ext = f.agent / 'extensions/pi-harness'
+        routed = (Path(os.environ['TEST_DECISIONS']) / 'index.ts').read_text()
+        index = (ext / 'index.ts').read_text()
+        self.assertIn("const decisions = '';", index)
+        (ext / 'index.ts').write_text(index.replace("const decisions = '';", re.search(r"const decisions = '.+';", routed)[0]))
+        (ext / 'router').write_text('gemini\n')
+        f.router()
+        f.choices = ['general', 'frontend-design', 'frontend-design']
+        self.run_pi(prompt=FIRST)
+        path = f.session()
+        # Nobody can confirm here, so the conversation stays with Claude.
+        _, error = self.run_pi('--session', path, prompt='design the page')
+        self.assertIn('Still general (provisional)', error)
+        self.assertEqual((len(self.claude_requests()), f.s.requests), (2, []))
+        ask = 'Switch to frontend-design on openai/gpt-6.3-astra?'
+        expect = self.tui('--session', path)
+        expect('general (provisional) · claude-sonnet-5-6')
+        expect(ask, b'design it now\r')
+        expect('REPLY_5', b'\x1b')
+        self.assertEqual((len(self.claude_requests()), f.s.requests), (3, []))
+        expect('Role unchanged', b'/role enginer\r')
+        expect(ask, b'/role frontend-design\r')
+        # Another session changes the default while the question is open. The answer covers what it asked.
+        defaults = f.agent / 'role-models.json'
+        defaults.touch(0o600)
+        defaults.write_text(json.dumps({'frontend-design': {'model': 'openai/gpt-6.2-sol', 'effort': 'low'}}))
+        expect('frontend-design · gpt-6.3-astra · high', b'\r')
+        self.assertEqual(f.s.requests, [])
+
     def test_invalid_role_models(self):
         path = self.saved()
         file = self.f.agent / 'role-models.json'
@@ -385,11 +550,7 @@ class Recovery(unittest.TestCase):
         path = Path(f.session())
         for prompt in prompts[1:]:
             self.run_pi('--session', str(path), prompt=prompt)
-        tail = json.loads(path.read_text().splitlines()[-1])
-        with path.open('a') as out:
-            out.write(json.dumps(dict(type='compaction', id='cef0343a', firstKeptEntryId='cef0343a', tokensBefore=90000,
-                                      summary='The database is undecided.', parentId=tail['id'],
-                                      timestamp=tail['timestamp'])) + '\n')
+        self.compact(path, summary='The database is undecided.')
         requests, error = self.run_pi('--session', str(path), prompt='what is next?')
         self.assertTrue(requests, error)
         return str(requests[0]['messages'])
@@ -400,6 +561,24 @@ class Recovery(unittest.TestCase):
         self.assertNotIn('OLD_TOPIC', text)
         self.assertIn('Newest 2 of 3 messages', text)
         self.assertIn('search recall first', text)
+
+    def test_recall_offsets(self):
+        # Lowercase İ is two characters long.
+        f = self.fixture('test_context_baseline')
+        text = 'İ' * 400 + ' NEEDLE_ONE (a.b) ' + 'İ' * 400 + ' NEEDLE_TWO'
+        f.pi('--role', 'engineer', '--model', 'astra', prompt=text)
+        path = Path(f.session())
+        self.compact(path)
+        first, second = text.index('NEEDLE_ONE'), text.index('NEEDLE_TWO')
+        f.s.jobs = [('recall', {'query': 'needle_'}), ('recall', {'query': 'needle_', 'offset': first + 1}),
+                    ('recall', {'query': '(A.B)'}), ('recall', {'query': 'a.b.'})]
+        self.run_pi('--session', str(path))
+        replies = [r['messages'][-1] for r in f.s.requests[-4:]]
+        for reply, at, word in ((replies[0], first, 'NEEDLE_ONE'), (replies[1], second, 'NEEDLE_TWO'),
+                                (replies[2], text.index('(a.b)'), 'a.b')):
+            self.assertIn(f'@{at}]', str(reply))
+            self.assertIn(word, str(reply))
+        self.assertIn('No matches', str(replies[3]))  # A literal, not a pattern.
 
     def test_wrong_summary_prompts_recall(self):
         text = self.compacted('We use SQLite, not Postgres. Decided.')

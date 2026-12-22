@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
-import { getAgentDir, parseArgs, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { estimateTokens, getAgentDir, parseArgs, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import permissions from '@permissions@';
 const context: {capture?: string; recovery?: string; todo?: string} = JSON.parse('@context@');
 
@@ -153,8 +153,10 @@ export default async function native(pi: ExtensionAPI) {
       const prior = ctx.modelRegistry.find(fromProvider, fromId);
       if (prior && prior.contextWindow <= window) return;
     }
-    const usage = ctx.getContextUsage()?.tokens;
-    if (usage == null) throw Error('Unknown context size. Complete a turn before switching to a smaller window.');
+    // Pi knows no size right after a compaction. Count its text estimate twice instead of
+    // refusing: the session's own model may be gone, so it could never complete a turn.
+    const usage = ctx.getContextUsage()?.tokens ?? 2 * ctx.sessionManager.buildSessionProjection().entries
+      .flatMap(e => e.messages).reduce((sum, m) => sum + estimateTokens(m), 0);
     if (usage >= window - next.reserve)
       throw Error('Destination context too small. Compact on the current model before switching.');
   }
@@ -170,6 +172,13 @@ export default async function native(pi: ExtensionAPI) {
         spec.provisional = true;
         spec.prompt += ' If the task is unclear, ask one short question about the goal, not about roles.';
       }
+      // A Lead outside Herdr keeps its session and its own tools, without workers.
+      const solo = spec.role === 'orchestrator' && panes && !hosted();
+      if (solo) {
+        spec.tools = spec.tools.filter(name => name !== 'subagent');
+        spec.children = [];
+        spec.prompt += ' Delegation is unavailable in this session because it is not in a Herdr terminal. Do the work yourself.';
+      }
       if (saved) checkWindow(ctx, saved.model, spec);
       else if (active) checkWindow(ctx, active.model, spec);
       // Pi may already have applied --model; it is not evidence of the previous window.
@@ -182,7 +191,7 @@ export default async function native(pi: ExtensionAPI) {
         if (context.capture && spec.tools.includes('bash')) spec.tools.push('output_page');
         if (context.todo) spec.tools.push('todo');
       }
-      if (spec.role === 'orchestrator') await delegation(ctx);
+      if (spec.role === 'orchestrator' && !solo) await delegation(ctx);
       pi.setActiveTools(spec.tools);
       const actual = pi.getActiveTools();
       if (actual.some(name => !spec.tools.includes(name)) || spec.tools.some(name =>
@@ -194,29 +203,46 @@ export default async function native(pi: ExtensionAPI) {
         (provisional && Object.keys(pending).length > 0));
       routeFailed = false;
       if (!provisional) pending = {};
+      if (solo) {
+        const note = 'Delegation needs Herdr. This Lead works alone; open the session in a Herdr terminal to use workers.';
+        ctx.ui.notify(note, 'warning');
+        if (!ctx.hasUI) console.error(note);
+      }
     } catch (error) { stop(ctx, String(error)); }
     finally { applying = false; }
   }
 
-  // Only the operator's /role command reaches this. The conversation stays; role, tools,
-  // model and effort change together. Check everything before touching the current role.
-  async function switchRole(ctx: ExtensionContext, role: string) {
-    const current = active!;
+  // Every role change in an open session: the operator's /role, and the router's one step from
+  // provisional General. The conversation stays; role, tools, model and effort change together.
+  // Check everything before touching the current role.
+  async function switchRole(ctx: ExtensionContext, role: string, routed = false) {
+    const current = active;
     const id = ctx.sessionManager.getSessionId(), leaf = ctx.sessionManager.getLeafId();
-    const spec = lookup(ctx, role, '', {});
-    if (spec.role === current.role) return ctx.ui.notify(`Already ${roleName(current)}`, 'info');
-    checkWindow(ctx, current.model, spec);
-    if (spec.role === 'orchestrator' && panes && !hosted())
+    const spec = lookup(ctx, role, '', pending);
+    if (current && pinned() && spec.role === current.role) return ctx.ui.notify(`Already ${roleName(current)}`, 'info');
+    if (current) checkWindow(ctx, current.model, spec);
+    if (!routed && spec.role === 'orchestrator' && panes && !hosted())
       throw Error('Lead requires Herdr');
+    cancelRouting();
     const provider = spec.model.split('/')[0];
-    if (provider !== current.model.split('/')[0] && !await ctx.ui.confirm(`Switch to ${spec.role} on ${spec.model}?`,
-      `The next request sends the active conversation to ${provider}. Prompt caches may not transfer.`)) return;
+    if (current && provider !== current.model.split('/')[0]) {
+      if (ctx.mode !== 'tui') {
+        const note = `Still ${roleName(current)}: ${spec.role} uses ${spec.model}. Confirm the provider change with /role ${spec.role} in the TUI.`;
+        ctx.ui.notify(note, 'warning');
+        if (!ctx.hasUI) console.error(note);
+        return;
+      }
+      if (!await ctx.ui.confirm(`Switch to ${spec.role} on ${spec.model}?`,
+        `The next request sends the active conversation to ${provider}. Prompt caches may not transfer.` +
+        (routed ? ` Cancel to stay ${roleName(current)}.` : ''))) return;
+    }
     if (active !== current || !idle(ctx) || id !== ctx.sessionManager.getSessionId() || leaf !== ctx.sessionManager.getLeafId())
       throw Error('Session changed; try again');
-    pending = {};
+    // Apply what was checked and confirmed, even if the saved defaults changed meanwhile.
+    pending = {model: spec.model, effort: spec.effort};
     await choose(ctx, role);
-    if (blocked) ctx.ui.notify(`Switch failed. Run /reload to return to ${current.role}.`, 'warning');
-    else ctx.ui.notify(`Switched from ${current.role} to ${spec.role}`, 'info');
+    if (blocked) ctx.ui.notify(`Switch failed. Run /reload to ${current ? `return to ${current.role}` : 'choose again'}.`, 'warning');
+    else if (current) ctx.ui.notify(`Switched from ${roleName(current)} to ${spec.role}`, 'info');
   }
 
   function cancelRouting() {
@@ -239,8 +265,10 @@ export default async function native(pi: ExtensionAPI) {
     const session = ctx.sessionManager;
     const branch = session.getBranch();
     const marker = branch.findLast(e => e.type === 'custom' && e.customType.startsWith('pi-harness:role/'));
-    if (marker?.type === 'custom' && marker.customType !== tag)
-      return stop(ctx, 'Unsupported role record. Use the matching policy version.');
+    // Another version wrote this record. Never read a role or permission from it.
+    const unsupported = marker?.type === 'custom' && marker.customType !== tag;
+    if (unsupported && (marker.data as any)?.child === true)
+      return stop(ctx, 'Unsupported worker record. Use the matching policy version.');
     const requested = pi.getFlag('role');
     const target = launch ? pi.getFlag('adopt-role-for') : undefined;
     const canRecover = !child && !process.env.PI_HERDR_AGENTS_SESSION && !process.env.PI_SUBAGENT_AGENT &&
@@ -256,7 +284,7 @@ export default async function native(pi: ExtensionAPI) {
     }
     // A resumed worker keeps its recorded selection; launch arguments only start a new one.
     if (child && launch && !marker) pending = launchSelection();
-    if (marker?.type === 'custom') {
+    if (marker?.type === 'custom' && !unsupported) {
       const saved = marker.data as any;
       const provisional = saved?.provisional === true && saved.role === 'general' && !child && !!decisions;
       if (typeof saved?.role !== 'string' || !/^[a-z]+(?:-[a-z]+)*$/.test(saved.role) || saved.child !== child || saved.cwd !== ctx.cwd ||
@@ -278,22 +306,33 @@ export default async function native(pi: ExtensionAPI) {
       // A saved model this build no longer offers must not strand the history. Never substitute
       // one silently: the next request would send the conversation to a different model.
       if (canRecover && !missing && !explicit && /model not enabled|Missing catalog model|Unsupported effort/.test(blocked)) {
-        try {
-          const {model, effort} = lookup(ctx, saved.role, '', {}, true);
-          const file = session.getSessionFile()!.replaceAll("'", `'\\''`);
-          stop(ctx, `Saved model ${selection.model} (${selection.effort}) is unavailable. Exit Pi and run ` +
-            `\`pi --session '${file}'${migrate ? ` --role ${saved.role} --adopt-role-for ${session.getSessionId()}` : ''}` +
-            ` --model ${model} --thinking ${effort}\``);
-        } catch { /* The defaults fail too. The first error stands. */ }
+        const gone = `Saved model ${selection.model} (${selection.effort}) is unavailable`;
+        let small = false;
+        // The role's default, else the first enabled model that can hold the conversation.
+        for (const candidate of [{}, ...Object.values(choices.catalog).map(model => ({model}))]) {
+          try {
+            const spec = lookup(ctx, saved.role, '', candidate, true);
+            small = true;
+            checkWindow(ctx, undefined, spec);
+            small = false;
+            const file = session.getSessionFile()!.replaceAll("'", `'\\''`);
+            stop(ctx, `${gone}. Exit Pi and run ` +
+              `\`pi --session '${file}'${migrate ? ` --role ${saved.role} --adopt-role-for ${session.getSessionId()}` : ''}` +
+              ` --model ${spec.model} --thinking ${spec.effort}\``);
+            break;
+          } catch { /* Try the next one. If none is usable, the first error stands. */ }
+        }
+        if (small) stop(ctx, `${gone}, and this conversation is too large for every enabled model. Enable a larger one and resume.`);
       }
       if (provisional && requested && !blocked && !migrate) await choose(ctx, String(requested));
-    } else if (branch.some(e => e.type === 'message')) {
+    } else if (unsupported || branch.some(e => e.type === 'message')) {
       // Never infer authority from prose, or borrow the role of a sibling branch.
-      const otherRole = session.getEntries().some(e => e.type === 'custom' && e.customType.startsWith('pi-harness:role/'));
+      const otherRole = !unsupported && session.getEntries().some(e => e.type === 'custom' && e.customType.startsWith('pi-harness:role/'));
       if (otherRole) return stop(ctx, 'No role on this branch. Return to a managed branch with /tree.');
+      const reason = unsupported ? 'Unsupported role record.' : 'No managed role.';
       if (!canRecover || !recoverAs) return expanded
-        ? offer('No managed role. General can write. Choose a trusted role.', 'reviewer')
-        : offer('No managed role. Choose a trusted role; general is read-only.', 'general');
+        ? offer(reason + ' General can write. Choose a trusted role.', 'reviewer')
+        : offer(reason + ' Choose a trusted role; general is read-only.', 'general');
       await choose(ctx, recoverAs, '', undefined, false, true);
     } else if (child) await choose(ctx, process.env.PI_SUBAGENT_AGENT || '');
     else if (requested) await choose(ctx, String(requested));
@@ -513,14 +552,12 @@ export default async function native(pi: ExtensionAPI) {
         return ctx.ui.notify((note ? `${status} · classifier: ${note}` : status) + '\n' + help(), 'info');
       }
       if (applying || !ctx.isIdle() || ctx.hasPendingMessages()) return ctx.ui.notify('Choose between turns', 'warning');
-      if (pinned()) {
-        if (ctx.mode !== 'tui') return ctx.ui.notify('Switching roles requires a direct TUI session', 'warning');
-        try { await switchRole(ctx, args.trim()); }
-        catch (error) { ctx.ui.notify(`Role unchanged: ${error}`, 'error'); }
-        return;
+      if (pinned() && ctx.mode !== 'tui') return ctx.ui.notify('Switching roles requires a direct TUI session', 'warning');
+      try { await switchRole(ctx, args.trim()); }
+      catch (error) {
+        ctx.ui.notify(`Role unchanged: ${error}`, 'error');
+        if (!ctx.hasUI) console.error(`Role unchanged: ${error}`);
       }
-      cancelRouting();
-      await choose(ctx, args.trim());
     },
   });
   pi.on('input', async (event, ctx) => {
@@ -547,15 +584,23 @@ export default async function native(pi: ExtensionAPI) {
       } catch { /* No provider diagnostics in a session. */ }
       finally { if (routing === controller) routing = undefined; }
       if (controller.signal.aborted || blocked) return {action: 'handled'};
-      if (!role) {
-        routeFailed = true;
-        const message = 'Auto role blocked: unsupported input or classifier failure. Use /role ROLE and resend, or restart with --role ROLE.';
-        ctx.ui.setStatus(tag, 'Role: choose manually');
+      const refuse = (message: string) => {
         ctx.ui.notify(message, 'warning');
         if (!ctx.hasUI) console.error(message);
-        return {action: 'handled'};
+        return {action: 'handled' as const};
+      };
+      if (!role) {
+        // Provisional General already has a role: refuse this prompt, classify the next one.
+        if (active) return refuse('Auto role blocked this prompt: unsupported input or classifier failure. Send it again to retry, or use /role ROLE.');
+        routeFailed = true;
+        ctx.ui.setStatus(tag, 'Role: choose manually');
+        return refuse('Auto role blocked: unsupported input or classifier failure. Use /role ROLE and resend, or restart with --role ROLE.');
       }
-      if (!active || role !== 'general') await choose(ctx, role, '', undefined, role === 'general');
+      if (!active) await choose(ctx, role, '', undefined, role === 'general');
+      else if (role !== 'general') {
+        try { await switchRole(ctx, role, true); }
+        catch (error) { return refuse(`Auto role blocked this prompt: ${error}. Send it again to retry, or use /role ROLE.`); }
+      }
     } else if (!active && !blocked) await choose(ctx, '', event.text);
     if (!active) {
       if (blocked && ctx.hasUI) ctx.ui.notify(blocked, 'warning');
@@ -579,19 +624,17 @@ export default async function native(pi: ExtensionAPI) {
       if (!active.children.includes(input.agent) || !input.task || (panes && !input.name) ||
           Object.keys(input).some(key => !keys.includes(key)))
         return {block: true, reason: 'Use a named worker and only these fields: ' + keys.join(', ')};
-      if (panes) {
-        // Resolve both here, so the reviewer, the launcher and the worker all see the same choice.
-        try {
-          const fallback: Selection = policyRequest(ctx, {operation: 'defaults'}).roles[input.agent];
-          const model = choices.catalog[input.model] ?? input.model ?? fallback.model;
-          const effort = input.thinking ?? fallback.effort;
-          if (!Object.values(choices.catalog).includes(model) || !efforts.includes(effort))
-            throw Error(`choose a model from ${models.join(', ')} and thinking from ${efforts.join(', ')}`);
-          lookup(ctx, 'general', '', {model, effort}); // Login, supported effort and provider pauses.
-          input.model = model;
-          input.thinking = effort;
-        } catch (error) { return {block: true, reason: `Worker not started: ${error}`}; }
-      }
+      // Resolve both here, so the reviewer, the launcher and the worker all see the same choice.
+      // Portable workers take theirs from a static card, which these defaults always match.
+      try {
+        const fallback: Selection = policyRequest(ctx, {operation: 'defaults'}).roles[input.agent];
+        const model = choices.catalog[input.model] ?? input.model ?? fallback.model;
+        const effort = input.thinking ?? fallback.effort;
+        if (!Object.values(choices.catalog).includes(model) || !efforts.includes(effort))
+          throw Error(`choose a model from ${models.join(', ')} and thinking from ${efforts.join(', ')}`);
+        lookup(ctx, 'general', '', {model, effort}); // Login, supported effort and provider pauses.
+        if (panes) Object.assign(input, {model, thinking: effort});
+      } catch (error) { return {block: true, reason: `Worker not started: ${error}`}; }
     }
   });
   const auto = '@auto@';

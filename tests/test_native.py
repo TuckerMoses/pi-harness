@@ -761,9 +761,11 @@ globalThis.fetch = (url, init) => {{
             self.pi('--session', str(path), '--role', 'reviewer', '--adopt-role-for', sid, deny=True)
         role['data'] = original
         entry = next(e for e in entries if e.get('customType') == 'pi-harness:selection/v1')
+        # A record from another version is not authority. Only an explicit recovery replaces it.
         entry['customType'] = 'pi-harness:role/v2'
         path.write_text(''.join(json.dumps(e) + '\n' for e in entries))
-        self.pi('--session', str(path), '--role', 'reviewer', '--adopt-role-for', sid, deny=True)
+        self.pi('--session', str(path), deny=True)
+        self.pi('--session', str(path), '--role', 'reviewer', '--adopt-role-for', 'wrong', deny=True)
         entry['customType'] = 'unrelated'
         path.write_text(''.join(json.dumps(e) + '\n' for e in entries))
         self.pi('--session', str(path), deny=True)
@@ -1013,6 +1015,25 @@ globalThis.fetch = (url, init) => {{
         resumed = self.pi('--session', self.session(), prompt='continue')
         self.assertIn('subagent', {t['function']['name'] for t in resumed['tools']})
         self.assertIn('Keep one writer', str(resumed))
+
+    def test_unusable_worker_model_blocks_only_that_worker(self):
+        import sqlite3
+        from contextlib import closing
+        self.pi('--role', 'lead')
+        session = self.session()
+        state = self.home / '.local/state/pi-harness'
+        state.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(state / 'trials.sqlite')) as db, db:
+            db.execute('CREATE TABLE trials(id TEXT PRIMARY KEY,spec TEXT,status TEXT,started INTEGER,metrics TEXT,program BLOB)')
+            db.execute("INSERT INTO trials VALUES ('luna-gone',?,'interrupted',0,?,NULL)",
+                       (json.dumps({'profile': {'model': 'openai/gpt-6-luna'}}), json.dumps({'failure': 'unsupported_model'})))
+        before = len(self.s.requests)
+        self.s.jobs = [('subagent', {'agent': name, 'task': 'Check parity', 'async': False}) for name in ('scout', 'reviewer')]
+        self.pi('--session', session)
+        self.assertEqual([r['model'] for r in self.s.requests[before:]], ['gpt-6.3-astra'] * 2 + ['gpt-6.2-sol', 'gpt-6.3-astra'])
+        self.assertIn('Worker not started', str(self.s.requests[before + 1]['messages'][-1]))
+        self.assertIn('luna-gone', str(self.s.requests[before + 1]['messages'][-1]))
+        self.pi('--role', 'scout', deny=True)  # A role's own model still has to work.
 
     def test_explicit_and_absent_permissions(self):
         first = self.pi('--role', 'engineer')

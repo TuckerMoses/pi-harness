@@ -78,11 +78,13 @@ export default function recovery(pi: ExtensionAPI) {
       offset: Type.Optional(Type.Integer({minimum: 0}))}),
     async execute(_id, {query, id, offset = 0}, _signal, _update, ctx) {
       const hits = [];
-      const needle = query.toLowerCase();
+      // Match the original text. Lowercasing can lengthen it, which shifts every later offset.
+      const needle = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
       for (const row of folded(ctx, pi.getActiveTools())) {
         if (id && row.id !== id) continue;
-        const at = row.text.toLowerCase().indexOf(needle, offset);
-        if (at < 0) continue;
+        needle.lastIndex = offset;
+        const at = needle.exec(row.text)?.index;
+        if (at === undefined) continue;
         hits.unshift(`[${row.id} ${row.kind} @${at}] ${row.text.slice(Math.max(0, at - 180), at + 300)}`);
         if (hits.length > 6) hits.pop();
       }

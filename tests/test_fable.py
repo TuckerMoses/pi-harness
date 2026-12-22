@@ -156,6 +156,45 @@ class Fable(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     fable.bridge(binary, profile, task.TESTER)
 
+    def test_stopped_request_says_why(self):
+        import re
+        import test_native
+        from profiles import RUNTIME
+        fixture = test_native.Native('test_native_fable')
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture_cli(fixture.home / '.local/bin/claude', native=True)
+        reset = 1798000000  # 2026-12-23 04:26:40 UTC
+        private = {'model': '<synthetic>', 'content': [{'type': 'text', 'text': 'PRIVATE owner@example.com'}]}
+
+        def limit(**info):
+            return dict(type='rate_limit_event', rate_limit_info=dict(info, accountEmail='PRIVATE'))
+        retryable = re.compile('overloaded|rate.?limit|server.?error|internal.?error|timed? out|timeout|terminated', re.I)
+        for event, expected in [
+            (limit(status='rejected', rateLimitType='five_hour', resetsAt=reset),
+             r'usage limit reached \(five hour, resets Dec 23, 2026, 4:26.AM\)'),
+            (limit(status='rejected'), r'usage limit reached \(no reason given\)'),
+            (limit(status='allowed', isUsingOverage=True, rateLimitType='seven_day'), r'using paid overage \(seven day\)'),
+            (dict(type='assistant', message=private, error='authentication_failed'), r'reported an error .* \(authentication failed\)'),
+            (dict(type='assistant', message=private, error='overloaded'), r'reported an error .* \(service busy\)'),
+            (dict(type='assistant', message=private), r'reported an error .* \(no reason given\)'),
+            (dict(type='assistant', message=dict(private, model='claude-opus-5-5')),
+             'wrong model. Requested claude-fable-5-2, got claude-opus-5-5'),
+        ]:
+            with self.subTest(expected=expected):
+                (fixture.home / 'stop').write_text(json.dumps(event))
+                proc = subprocess.run([RUNTIME['pi'], '--mode', 'json', '--role', 'reviewer', '--model', 'fable', '--', 'continue'],
+                                      env=dict(HOME=str(fixture.home), TMPDIR=str(fixture.home), PATH=os.environ['PATH'],
+                                               PI_OFFLINE='1', TZ='UTC'),
+                                      cwd=fixture.work, capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+                errors = {m['errorMessage'] for m in (json.loads(line).get('message') for line in proc.stdout.splitlines())
+                          if m and m.get('errorMessage')}
+                self.assertEqual(len(errors), 1, (proc.stderr[-600:], proc.stdout[-600:]))
+                self.assertRegex(*errors, 'Claude stopped: .*' + expected)
+                self.assertNotRegex(*errors, retryable)
+                self.assertNotIn(b'PRIVATE', proc.stdout + proc.stderr)
+        self.assertFalse(fixture.s.requests)
+
     def test_real_bridge_fake_cli(self):
         # No credentials or real Claude process: SDK initialization and one scripted streaming turn.
         with TemporaryDirectory() as tmp:
@@ -207,6 +246,10 @@ for line in sys.stdin:
     if req['type']!='user':
         continue
     send('system',subtype='init',tools=[],mcp_servers=[],model=model)
+    if native and Path.home().joinpath('stop').exists():
+        event=json.loads(Path.home().joinpath('stop').read_text())
+        send(event.pop('type'),**event)
+        continue
     usage=dict(input_tokens=1,output_tokens=10,cache_creation_input_tokens=0,cache_read_input_tokens=0)
     msg=dict(id='msg_probe',type='message',role='assistant',model=model,content=[],stop_reason=None,usage=usage)
     for step in [dict(type='message_start',message=msg),
