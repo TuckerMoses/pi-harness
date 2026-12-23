@@ -95,5 +95,6 @@ in pkgs.runCommand "pi-native-roles" {} ''
     --replace-fail '@lookup@' '${lookup}' \
     --replace-fail '@permissions@' '${extensions.permissions}/src/index.ts' \
     --replace-fail '@backend@' '${if panes then "herdr" else "portable"}' \
+    --replace-fail '@checks@' '${if panes then "${extensions.herdr-agents}/node_modules/@nubl/maestro/dist/maestro" else ""}' \
     --replace-fail '@delegate@' '${if panes then "${extensions.herdr-agents}/pi-extension/subagents/index.ts" else "${extensions.nicobailon}/bundle/index.js"}'
 ''

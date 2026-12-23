@@ -232,7 +232,7 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
   // An ask may describe just one segment of a compound command. Review the
   // original event, bound to this exact invocation, never its display preview.
   // One call can ask twice, for an outside path and then its command. Review it once.
-  const current = new AsyncLocalStorage<{event: ToolCallEvent; ctx: ExtensionContext; verdict?: Promise<Verdict>; generation?: number}>();
+  const current = new AsyncLocalStorage<{event: ToolCallEvent; ctx: ExtensionContext; probe?: {routine: boolean}; verdict?: Promise<Verdict>; generation?: number}>();
   let instructions = '';
   let enabled = true;
   let generation = 0;
@@ -288,7 +288,11 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
       const outside = surface.startsWith('external_directory') &&
         ['bash', 'read', 'ls', 'grep', 'find', 'edit', 'write'].includes(event.toolName);
       if (!outside && (surface !== event.toolName || !['bash', 'subagent'].includes(surface))) return operatorOnly;
-      if (surface === 'bash' && isRoutine(String(event.input.command), ask.accessIntent?.askingUnits, ctx.cwd)) return {kind: 'allow'};
+      if (surface === 'bash' && isRoutine(String(event.input.command), ask.accessIntent?.askingUnits, ctx.cwd)) {
+        if (call.probe) call.probe.routine = true;
+        return {kind: 'allow'};
+      }
+      if (call.probe) return unapproved;
       call.generation ??= generation;
       call.verdict ??= review(ctx, event, id);
       const verdict = await call.verdict;
@@ -343,8 +347,10 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
         return refuse(event, noVerdict, 'No verdict: ' + error);
       }
   }
+  let gate: any;
   permissions({...pi, on(name: string, handler: any) {
     if (name !== 'tool_call') return pi.on(name as any, handler);
+    gate = handler;
     pi.on('tool_call', async (event, ctx) => {
       try {
         const reason = deterministicHardDeny(event.toolName, event.input, ctx.cwd);
@@ -353,4 +359,13 @@ export default function auto(pi: ExtensionAPI, permissions: (api: ExtensionAPI) 
       } catch { return {block: true, reason: 'Permission checks failed'}; }
     });
   }});
+  // Would bash run this command as routine, by all the same rules? Asks no reviewer and opens no dialog.
+  return async (command: string, ctx: ExtensionContext) => {
+    const event = {type: 'tool_call', toolName: 'bash', toolCallId: 'accept-' + Math.random(), input: {command}} as ToolCallEvent;
+    const probe = {routine: false};
+    try {
+      return enabled && !!unregister && !deterministicHardDeny('bash', event.input, ctx.cwd) &&
+        !(await current.run({event, ctx, probe}, () => gate(event, ctx)))?.block && probe.routine;
+    } catch { return false; }
+  };
 }

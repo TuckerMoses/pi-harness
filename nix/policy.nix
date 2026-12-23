@@ -54,7 +54,7 @@ let
       ${lib.optionalString guidance "Use ls and read on ${guide}/guides for relevant offline modern-web-guidance documents (e.g. accessibility/accessibility.md). Ask the coordinator for a blind preview review; do not give the reviewer the expected route."}
       ${lib.optionalString (guidance && frontendDesign != null) "For design work, read the operator's frontend-design guide at ${frontendDesign}."}
       Do not delegate further. Escalate missing permissions. Report checks, evidence and residual risks.
-      ${lib.optionalString panes "The coordinator receives only your final message, not earlier ones. Write the complete report in one message and call subagent_done in that same message. Write nothing after it. Stop for direct operator feedback when requested."}
+      ${lib.optionalString (panes && writer) "A regression test for a bug fix must be seen to fail on the old code: write it first${lib.optionalString (name != "tester") ", or undo the fix briefly with the edit tool"}. Report the failing output, or say plainly that this was not done.${lib.optionalString (name == "engineer") " If an existing test looks wrong, stop and report it; do not change it to pass."}\n"}${lib.optionalString panes "The coordinator receives only your final message, not earlier ones. Write the complete report in one message and call subagent_done in that same message. Write nothing after it. Stop for direct operator feedback when requested."}
     '';
   json = name: value: pkgs.writeText name (builtins.toJSON value);
   settings = json "team-settings.json" {

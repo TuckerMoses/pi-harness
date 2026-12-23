@@ -204,7 +204,7 @@ def select(request):
         if request.get('panes'):
             profile['tools'].remove('bg_wait')
             profile['prompt'] = profile['prompt'].replace(
-                'agent, task and async', 'agent, name and task, plus optional model and thinking').replace(
+                'agent, task and async', 'agent, name and task, plus optional model, thinking and accept').replace(
                 'Never override models,\npermissions,', 'Never override\npermissions,')
             names = [k for k, v in CATALOG.items() if request.get('fable') or v.startswith('openai/')]
             profile['prompt'] += (' Workers start on their role defaults. When an assignment clearly needs more or less, '
@@ -213,6 +213,10 @@ def select(request):
             profile['prompt'] += (' subagents_list shows your workers, and subagent_interrupt pauses one. To continue a paused '
                                   'worker, or one that ended or lost its process, call subagent with resume set to its ID, '
                                   'after subagent_cancel if it is still running, paused or idle.')
+            profile['prompt'] += (' When a worker changes code and the subagent tool offers accept, pass the test command there. Only '
+                                  '"Check: accepted" shows that it passed, never the report. Do not count a regression test for a bug fix '
+                                  'without output that shows it failing on the old code. When a result lists changed test files, read '
+                                  'that diff first. Use the separate Tester only for risky, clearly specified work, not for small edits.')
     if profile['role'] in ('frontend', 'frontend-design'):
         profile['prompt'] += ' Read the offline modern web guide when relevant: ' + RUNTIME['extensions']['guidance']
     # A session choice never changes the role, its packages or any role's default. The

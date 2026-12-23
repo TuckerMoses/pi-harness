@@ -74,7 +74,13 @@ export default async function native(pi: ExtensionAPI) {
   let ready = false;
   let active: Role | undefined;
   let blocked = '';
-  const team = panes && !child ? workers(pi, policyFor) : undefined;
+  const auto = '@auto@';
+  const sandbox = '@sandbox@';
+  // A check runs outside the sandbox and only if auto review would call it routine, so it needs both facts.
+  const checks = panes && auto && !sandbox ? '@checks@' : '';
+  let routine: ((command: string, ctx: ExtensionContext) => Promise<boolean>) | undefined;
+  const team = panes && !child ? workers(pi, policyFor, checks,
+    async (command, ctx) => !!await routine?.(command, ctx)) : undefined;
   let loaded = false;
   let connected = false;
   let startup: any;
@@ -384,7 +390,12 @@ export default async function native(pi: ExtensionAPI) {
     else ctx.ui.setStatus(tag, decisions ? `Role: auto (${engine})` : 'Role: auto');
   }
 
-  pi.on('session_start', async (event, ctx) => { startup = event; await restore(ctx, event.reason === 'startup'); });
+  pi.on('session_start', async (event, ctx) => {
+    startup = event;
+    await restore(ctx, event.reason === 'startup');
+    // /reload ends a running check and saves its report, which is then still unread.
+    if (event.reason === 'reload' && active?.role === 'orchestrator') team?.wakeWhenIdle();
+  });
   pi.on('session_tree', async (_, ctx) => { await restore(ctx); });
   // Compaction can send history without passing through the prompt gate.
   pi.on('session_before_compact', (_, ctx) => {
@@ -663,11 +674,11 @@ export default async function native(pi: ExtensionAPI) {
     if (active) systemPromptOptions.sections.managed_role = active.prompt + (note ? '\n' + note : '');
   });
   edits(pi);
-  pi.on('tool_call', (event, ctx) => {
+  pi.on('tool_call', async (event, ctx) => {
     if (!active || !usable(active).includes(event.toolName)) return {block: true, reason: 'Outside managed role'};
     if (event.toolName === 'subagent') {
       const input = event.input as any;
-      const keys = !panes ? ['agent', 'task', 'async'] : ['agent', 'name', 'task', ...input.resume === undefined ? ['model', 'thinking'] : ['resume']];
+      const keys = !panes ? ['agent', 'task', 'async'] : ['agent', 'name', 'task', ...checks ? ['accept'] : [], ...input.resume === undefined ? ['model', 'thinking'] : ['resume']];
       if (!active.children.includes(input.agent) || !input.task || (panes && !input.name) ||
           Object.keys(input).some(key => !keys.includes(key)))
         return {block: true, reason: 'Use a named worker and only these fields: ' + keys.join(', ')};
@@ -683,10 +694,11 @@ export default async function native(pi: ExtensionAPI) {
           throw Error(`choose a model from ${models.join(', ')} and thinking from ${efforts.join(', ')}`);
         lookup(ctx, 'general', '', {model, effort}); // Login, supported effort and provider pauses.
         if (panes) Object.assign(input, {model, thinking: effort});
+        if (input.accept && !await routine?.(input.accept.run, ctx)) throw Error('accept.run needs review, and nobody reviews it when it ' +
+          'runs. Give a plain test command inside this directory that bash runs without approval, or leave accept out and check yourself');
       } catch (error) { return {block: true, reason: `Worker not started: ${error}`}; }
     }
   });
-  const auto = '@auto@';
   if (auto && (!child || expanded)) {
     let refused = '';
     const checkReviewer = (ctx: ExtensionContext, model: string) => {
@@ -711,7 +723,7 @@ export default async function native(pi: ExtensionAPI) {
     };
     // Keep the input and tool guards registered even if the optional adapter
     // fails during startup. Never continue with a partially registered gate.
-    try { (await import(auto)).default(pi, permissions, checkReviewer, reviewClaude); }
+    try { routine = (await import(auto)).default(pi, permissions, checkReviewer, reviewClaude); }
     catch {
       pi.on('session_start', (_, ctx) => stop(ctx, 'Auto review unavailable. Repair the installation or disable native.autoMode.'));
       return;
@@ -729,7 +741,6 @@ export default async function native(pi: ExtensionAPI) {
     if (context.recovery) (await import(context.recovery)).default(pi);
     if (context.memory && direct()) (await import(context.memory)).default(pi);
   }
-  const sandbox = '@sandbox@';
   if (sandbox) {
     // Replaces the built-in bash, here and in workers. Without it, no role starts.
     try { (await import(sandbox)).default(pi); }
