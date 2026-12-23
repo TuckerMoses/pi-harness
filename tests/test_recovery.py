@@ -25,7 +25,11 @@ FIRST = 'review the parser: FIRST_REQUEST'
 
 
 def claude_cli(binary):
-    """A scripted Claude Code that, like the real one, keeps the transcript the bridge forks from."""
+    """A scripted Claude Code that, like the real one, keeps the transcript the bridge forks from.
+
+    claude-script.json maps a word in the prompt to steps: dict(tool=, input=, text=, limit=), or a last dict(text=).
+    Pi runs each tool. While the file claude-limit exists every request is refused; limit=True creates it during that tool.
+    """
     binary.parent.mkdir(parents=True, exist_ok=True)
     binary.write_text('#!' + sys.executable + ' -I\n' + r'''
 import json,os,re,sys,uuid
@@ -59,19 +63,90 @@ def keep(kind,ident,message):
         with file.open('a') as out: out.write(json.dumps(rows[-1])+'\n')
 def send(kind,ident=None,**kwargs):
     print(json.dumps(dict(type=kind,session_id=sid,uuid=ident or str(uuid.uuid4()),**kwargs)),flush=True)
-for line in sys.stdin:
+class Interrupted(Exception): pass
+def receive():
+    line=sys.stdin.readline()
+    if not line: sys.exit()
     req=json.loads(line)
     if req['type']=='control_request':
         send('control_response',response=dict(subtype='success',request_id=req['request_id'],response={}))
-    if req['type']!='user':
-        continue
-    keep('user',req['uuid'],req['message'])
+        if req['request']['subtype']=='interrupt': raise Interrupted
+    return req
+limit=Path.home()/'claude-limit'
+usage=dict(input_tokens=1,output_tokens=10,cache_creation_input_tokens=0,cache_read_input_tokens=0)
+def reply():
+    return dict(id='msg_'+uuid.uuid4().hex,type='message',role='assistant',model=model,content=[],stop_reason=None,usage=usage)
+def refuse():
+    send('rate_limit_event',rate_limit_info=dict(status='rejected',rateLimitType='five_hour'))
+def request():
     with Path.home().joinpath('claude-requests').open('a') as out: out.write(json.dumps(rows)+'\n')
-    send('system',subtype='init',tools=[],mcp_servers=[],model=model)
+    refused=limit.exists()
+    if refused: refuse()
+    return not refused
+def user(req):
+    keep('user',req['uuid'],req['message'])
     send('user',req['uuid'],message=req['message'],parent_tool_use_id=None,isReplay=True)
-    usage=dict(input_tokens=1,output_tokens=10,cache_creation_input_tokens=0,cache_read_input_tokens=0)
-    msg=dict(id='msg_'+uuid.uuid4().hex,type='message',role='assistant',model=model,content=[],stop_reason=None,usage=usage)
-    text='REPLY_%d'%len(rows)
+def call(step):
+    """One reply that calls a tool, and the result that Pi returns for it."""
+    msg=reply()
+    tool=dict(type='tool_use',id='toolu_'+uuid.uuid4().hex,name='mcp__custom-tools__'+step['tool'],input=step['input'])
+    blocks=[*([dict(type='text',text=step['text'])] if 'text' in step else []),tool]
+    def event(**kwargs): send('stream_event',event=kwargs,parent_tool_use_id=None)
+    event(type='message_start',message=msg)
+    for i,block in enumerate(blocks):
+        event(type='content_block_start',index=i,content_block=dict(block,**(dict(input={}) if block is tool else dict(text=''))))
+        event(type='content_block_delta',index=i,delta=dict(type='input_json_delta',partial_json=json.dumps(tool['input']))
+              if block is tool else dict(type='text_delta',text=block['text']))
+        ident=str(uuid.uuid4())
+        keep('assistant',ident,dict(msg,content=[block]))
+        send('assistant',ident,message=dict(msg,content=[block]),parent_tool_use_id=None)
+        event(type='content_block_stop',index=i)
+    event(type='message_delta',delta=dict(stop_reason='tool_use'),usage=usage)
+    event(type='message_stop')
+    asked=str(uuid.uuid4())
+    print(json.dumps(dict(type='control_request',request_id=asked,request=dict(subtype='mcp_message',server_name='custom-tools',
+        message=dict(jsonrpc='2.0',id=1,method='tools/call',params=dict(name=step['tool'],arguments=step['input'],
+            _meta={'claudecode/toolUseId':tool['id']}))))),flush=True)
+    if step.get('limit'):
+        limit.touch()
+        refuse()
+    def result(content,failed,*more):
+        req=dict(uuid=str(uuid.uuid4()),message=dict(role='user',content=[
+            dict(type='tool_result',tool_use_id=tool['id'],content=content,is_error=failed),*more]))
+        keep('user',req['uuid'],req['message'])
+        send('user',req['uuid'],message=req['message'],parent_tool_use_id=None)
+    steers=[]
+    try:
+        while (req:=receive())['type']!='control_response' or req['response']['request_id']!=asked:
+            if req['type']=='user': steers.append(req)
+    except Interrupted:
+        result('Interrupted',True,dict(type='text',text='[Request interrupted by user for tool use]'))
+        raise
+    answer=req['response']['response']['mcp_response']['result']
+    result(answer['content'],bool(answer.get('isError')))
+    for req in steers: user(req)
+def steps_for(said):
+    """Runs the scripted tools. The text of the last reply, or None if a limit ended the turn."""
+    script=Path.home()/'claude-script.json'
+    script=json.loads(script.read_text()) if script.exists() else {}
+    for step in next((steps for word,steps in script.items() if word in said),[]):
+        if not request(): return
+        if 'tool' not in step: return step['text']
+        call(step)
+    if request(): return 'REPLY_%d'%len(rows)
+def next_prompt():
+    while True:
+        try:
+            req=receive()
+            if req['type']!='user': continue
+            send('system',subtype='init',tools=[],mcp_servers=[],model=model)
+            user(req)
+            text=steps_for(json.dumps(req['message']))
+            if text: return req,text
+        except Interrupted: pass
+while True:
+    req,text=next_prompt()
+    msg=reply()
     steps=[dict(type='message_start',message=msg),
            dict(type='content_block_start',index=0,content_block=dict(type='text',text='')),
            dict(type='content_block_delta',index=0,delta=dict(type='text_delta',text=text)),

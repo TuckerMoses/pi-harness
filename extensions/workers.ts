@@ -1,7 +1,7 @@
 // The Lead's own Herdr workers: list them, resume one, and keep their reports when the owner
 // interrupts, with a test run of the host's own. The package starts, stops and supervises them; this
 // adds only what it lacks.
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
@@ -245,6 +245,7 @@ export default function workers(pi: ExtensionAPI, policyFor: (role: string) => s
             }
             const {file, agent, model, thinking} = resumable(ctx, params); // Again: approval takes time.
             if (model !== params.model || thinking !== params.thinking) throw Error('its model or effort changed after the review. Try again');
+            rmSync(file + '.exit', {force: true}); // Left if a Lead died before reading it. It is not the next run's result.
             opening.add(file);
             wanted.delete(file);
             want(file);

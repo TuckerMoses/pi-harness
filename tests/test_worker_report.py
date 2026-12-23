@@ -60,6 +60,19 @@ class WorkerReport(unittest.TestCase):
                 self.assertTrue(self.summary(user('task'), *entries).startswith(report))
                 self.assertIn(closing.split('\n')[-1], self.summary(user('task'), *entries))
 
+    def test_failed_request_after_the_call(self):
+        failed = says()
+        failed['message'].update(stopReason='error', errorMessage='usage limit reached')
+        reported = [user('task'), says(REPORT, 'subagent_done'), RESULT]
+        self.assertEqual(self.summary(*reported, failed), REPORT.strip())
+        half = says('HALF AN ANSWER ' * 40)  # Longer than the report, and cut off.
+        half['message'].update(stopReason='error', errorMessage='terminated')
+        self.assertEqual(self.summary(*reported, half), REPORT.strip())
+        self.assertEqual(self.summary(user('task'), says(REPORT), says(call='subagent_done'), RESULT, half), REPORT.strip())
+        # Any other failure is still the result, also in the next task of a resumed worker.
+        for entries in ([user('task'), says(REPORT), failed], [*reported, user('next task'), failed]):
+            self.assertEqual(self.summary(*entries), 'Subagent error: usage limit reached')
+
     def test_ordinary_results_unchanged(self):
         report = REPORT.strip()
         for name, entries, expected in [

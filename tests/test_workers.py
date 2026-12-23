@@ -26,6 +26,7 @@ import test_native
 from delegation import Probe
 from profiles import RUNTIME
 from test_btw import Rpc
+from test_recovery import claude_cli
 
 CONTROL = {'subagents_list', 'subagent_interrupt', 'subagent_cancel'}
 DIALOG = 'Permission Required'  # The permission system's own.
@@ -178,6 +179,14 @@ class Models(Probe):
             task = max(s.release, key=text.rfind)
             s.working.append(task)
             s.release[task].wait(60)
+            if task in ('DENIED', 'FLAGGED'):
+                said = 'This content was flagged for possible cybersecurity risk. Authorized work needs access. ' * (task == 'FLAGGED')
+                body = json.dumps(dict(error=dict(message=said + 'PRIVATE owner@example.com'))).encode()
+                self.send_response(403)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                return self.wfile.write(body)
             answer, calls = f'REPORT_{task} All tests pass.', [('subagent_done', {})]
             if s.edits:
                 answer, calls = '', [s.edits.pop(0)]
@@ -230,13 +239,13 @@ class Workers(unittest.TestCase):
         self.path = str(Path(RUNTIME['pi']).parent) + ':' + os.environ['PATH']
         self.steps = 0
 
-    def lead(self, *args):
+    def lead(self, *args, shows='orchestrator · gpt-6.3-astra'):
         f = self.f
         self.tui = Terminal([RUNTIME['pi'], *(args or ['--role', 'lead'])], f.work, dict(
             HOME=str(f.home), TMPDIR=str(f.home), PATH=self.path, SHELL=RUNTIME['shell'], TERM='xterm-256color',
             LANG='C.UTF-8', PI_OFFLINE='1', **self.herdr))
         self.addCleanup(self.tui.kill)
-        self.tui.expect('orchestrator · gpt-6.3-astra')
+        self.tui.expect(shows)
 
     def ask(self, *jobs, text='continue'):
         """One prompt to the Lead. Returns what each of its tool calls returned."""
@@ -261,8 +270,8 @@ class Workers(unittest.TestCase):
         self.assertIn('resumed' if 'resume' in extra else 'launched', result)
         wait(lambda: task in self.f.s.working, lambda: 'worker: ' + str([t.text()[-1500:] for t in self.core.terminals.values()]))
 
-    def session(self):
-        [path] = [p for p in (self.f.agent / 'sessions').rglob('*.jsonl') if '"role":"orchestrator"' in p.read_text()]
+    def session(self, role='orchestrator'):
+        [path] = [p for p in (self.f.agent / 'sessions').rglob('*.jsonl') if f'"role":"{role}"' in p.read_text()]
         return path
 
     def entries(self):
@@ -272,7 +281,7 @@ class Workers(unittest.TestCase):
         return sum(e['type'] == 'custom_message' and text in str(e['content']) for e in self.entries())
 
     def turns(self):
-        return sum(r['model'] == 'gpt-6.3-astra' for r in self.f.s.requests)
+        return sum(r['model'] == 'gpt-6.3-astra' for r in self.f.s.requests) + len(self.claude_requests())
 
     def hold(self):
         """The Lead is in the middle of a turn until s.lead is set."""
@@ -1059,6 +1068,252 @@ class Workers(unittest.TestCase):
         row = self.listed()['Alpha']
         self.assertNotEqual(row[3], 'ended')
         self.assertTrue(self.left(row[4]))
+
+    def claude(self, **script):
+        """Also offers Claude, through the real bridge and the scripted Claude Code of claude_cli."""
+        index = self.f.agent / 'extensions/pi-harness/index.ts'
+        text, other = index.read_text(), (Path(os.environ['TEST_FABLE_NATIVE']) / 'index.ts').read_text()
+        for line in (r'const bridge = .*', r'const choices\b.*', r'const reviewClaude = .*'):
+            [new], [old] = re.findall(line, other), re.findall(line, text)
+            text = text.replace(old, new.replace("'false'", "'true'"))
+        index.write_text(text)
+        claude_cli(self.f.home / '.local/bin/claude')
+        (self.f.home / 'claude-script.json').write_text(json.dumps(script))
+        os.mkfifo(self.f.work / 'gate')
+        self.limit = self.f.home / 'claude-limit'
+
+    def claude_requests(self):
+        """The transcript that Claude Code sent with each request, oldest first."""
+        file = self.f.home / 'claude-requests'
+        return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
+
+    def claude_processes(self):
+        binary, found = str(self.f.home / '.local/bin/claude').encode(), []
+        for path in Path('/proc').glob('[0-9]*/cmdline'):
+            try:
+                found += [path] if binary in path.read_bytes() else []
+            except OSError:
+                pass  # Gone.
+        return found
+
+    def say(self, text, answer):
+        """One prompt to a Claude session. Returns the transcript of its last request."""
+        self.tui.send(f'{text}\r'.encode())
+        self.tui.expect(answer)
+        return self.claude_requests()[-1]
+
+    def coherent(self, request, *texts):
+        """These texts once each and in this order, and one result right after every tool call."""
+        text = json.dumps(request)
+        self.assertEqual([text.count(t) for t in texts], [1] * len(texts), text)
+        self.assertEqual(sorted(texts, key=text.index), list(texts))
+        calls, waiting = [], []
+        for message in (row['message'] for row in request if 'message' in row):
+            for block in message['content'] if isinstance(message['content'], list) else [dict(type='text')]:
+                if block['type'] == 'tool_use':
+                    self.assertNotIn(block['id'], calls)
+                    calls.append(block['id'])
+                    waiting.append(block['id'])
+                elif block['type'] == 'tool_result':
+                    self.assertIn(block['tool_use_id'], waiting, text)
+                    waiting.remove(block['tool_use_id'])
+                else:
+                    self.assertEqual(waiting, [], text)
+        self.assertEqual(waiting, [], text)
+        self.assertTrue(calls)
+
+    def gate(self):
+        """Waits until a command reads the gate. It ends when the returned file is closed."""
+        def opened():
+            try:
+                return open(os.open(self.f.work / 'gate', os.O_WRONLY | os.O_NONBLOCK), 'wb')
+            except OSError:
+                pass  # Nobody reads it yet.
+        return wait(opened, lambda: 'a reader: ' + str([t.text()[-1500:] for t in [self.tui, *self.core.terminals.values()]]))
+
+    def running_command(self, command):
+        """A Claude session of the owner in the middle of a long command."""
+        self.claude(FIRST_PROMPT=[dict(text='FIRST_ANSWER')], NEXT_PROMPT=[dict(text='NEXT_ANSWER')],
+                    RUN_IT=[dict(tool='bash', input=dict(command=command)), dict(text='TOO_LATE')])
+        self.lead('--role', 'engineer', '--model', 'opus', shows='engineer · claude-opus-5-6')
+        self.say('FIRST_PROMPT', 'FIRST_ANSWER')
+        self.tui.send(b'RUN_IT\r')
+
+    def test_claude_escape_during_a_command(self):
+        self.running_command('sleep 4246')
+        wait(lambda: self.processes('4246'), self.tui.text)
+        self.tui.send(b'\x1b')
+        wait(lambda: not self.processes('4246'), 'the end of the command')
+        self.tui.expect('aborted')
+        request = self.say('NEXT_PROMPT', 'NEXT_ANSWER')
+        self.coherent(request, 'FIRST_PROMPT', 'FIRST_ANSWER', 'RUN_IT', 'sleep 4246', 'Command aborted', 'NEXT_PROMPT')
+        self.assertNotIn('TOO_LATE', self.session('engineer').read_text())
+        self.assertEqual(self.f.s.requests, [])  # Never another provider.
+        wait(lambda: not self.claude_processes(), 'the end of Claude Code')
+
+    def test_claude_killed_during_a_command(self):
+        self.running_command('sleep 4247')
+        [command] = wait(lambda: self.processes('4247'), self.tui.text)
+        os.kill(self.tui.proc.pid, signal.SIGKILL)
+        self.tui.proc.wait(10)
+        wait(lambda: not self.claude_processes(), 'the end of Claude Code')
+        os.kill(int(command.parent.name), signal.SIGKILL)  # A command outlives a killed Pi.
+        self.lead('--session', str(self.session('engineer')), shows='engineer · claude-opus-5-6')
+        request = self.say('NEXT_PROMPT', 'NEXT_ANSWER')
+        self.coherent(request, 'FIRST_PROMPT', 'FIRST_ANSWER', 'RUN_IT', 'sleep 4247', '"is_error": true', 'NEXT_PROMPT')
+        self.assertEqual(self.f.s.requests, [])
+
+    def limited_worker(self):
+        """The Lead gets one result with the reason, nothing is left behind, and the worker resumes after the limit."""
+        wait(lambda: 't1' in self.core.removed, lambda: 'end of ' + self.core.terminals['t1'].text())
+        reason = 'Claude stopped: subscription usage limit reached (five hour)'
+        wait(lambda: reason in str(self.last()['messages']), 'a turn with the reason')
+        self.quiet()
+        [result] = [e['content'] for e in self.entries() if e['type'] == 'custom_message' and e['customType'].startswith('subagent_')]
+        self.assertIn(reason, result)
+        ident, _, model, status, path = self.listed()['Do_Alpha']
+        self.assertEqual((model, status), ('reviewer claude-bridge/claude-sonnet-5-6 high', 'ended'))
+        self.assertEqual((self.left(path), self.claude_processes()), ([], []))
+        self.assertFalse(Path(path + '.exit').exists())
+        self.limit.unlink()
+        [resumed] = self.ask(self.launch('DO_BETA', resume=ident))
+        self.assertIn('resumed', resumed)
+        wait(lambda: 'REPORT_BETA' in str(self.last()['messages']), lambda: self.core.terminals['t2'].text())
+        self.quiet()
+        self.once('BETA')
+        return next(r for r in self.claude_requests() if 'DO_BETA' in str(r))
+
+    def test_claude_worker_limited_during_a_tool(self):
+        self.claude(DO_ALPHA=[dict(tool='bash', input=dict(command='cat gate'), limit=True)],
+                    DO_BETA=[dict(text='REPORT_BETA', tool='subagent_done', input={})])
+        self.lead()
+        self.assertIn('launched', self.ask(self.launch('DO_ALPHA', model='sonnet'))[0])
+        gate = self.gate()
+        wait(lambda: self.limit.exists() and not self.claude_processes(), 'the end of Claude Code')
+        gate.close()
+        self.coherent(self.limited_worker(), 'DO_ALPHA', 'cat gate', 'DO_BETA')
+
+    def test_claude_worker_limited_at_its_first_request(self):
+        self.claude(DO_BETA=[dict(tool='ls', input={}), dict(text='REPORT_BETA', tool='subagent_done', input={})])
+        self.limit.touch()
+        self.lead()
+        self.assertIn('launched', self.ask(self.launch('DO_ALPHA', model='sonnet'))[0])
+        self.assertIn('DO_ALPHA', str(self.limited_worker()))
+
+    def test_claude_worker_limited_after_its_report(self):
+        # Pi asks once more after subagent_done. What happens to that request no longer matters.
+        self.claude(DO_ALPHA=[dict(text='REPORT_ALPHA', tool='subagent_done', input={}, limit=True)])
+        self.lead()
+        self.assertIn('launched', self.ask(self.launch('DO_ALPHA', model='sonnet'))[0])
+        wait(lambda: 't1' in self.core.removed, lambda: 'end of ' + self.core.terminals['t1'].text())
+        wait(lambda: 'REPORT_ALPHA' in str(self.last()['messages']), 'a turn with the report')
+        self.quiet()
+        self.once('ALPHA')
+        self.assertEqual(self.reports('usage limit'), 0)
+        path = self.listed()['Do_Alpha'][4]
+        # That request was made, and did fail.
+        last = [json.loads(line)['message'] for line in Path(path).read_text().splitlines() if '"type":"message"' in line][-1]
+        self.assertEqual((last['role'], last['stopReason']), ('assistant', 'error'))
+        self.assertEqual(self.left(path), [])
+        self.assertFalse(Path(path + '.exit').exists())
+
+    def test_failed_request_names_only_its_kind(self):
+        # A provider's own words can name the account. They stay in the worker's session.
+        self.lead()
+        for number, (task, kind) in enumerate([('DENIED', 'login or access'), ('FLAGGED', "refused by the provider's content filter")], 1):
+            self.start(task)
+            self.finish(task, f't{number}')
+            wait(lambda: f'The model request failed ({kind})' in json.dumps(self.last()['messages']), 'a turn with the reason')
+            self.quiet()
+            self.assertEqual(self.reports('The model request failed'), number)
+        self.assertNotIn('PRIVATE', self.session().read_text() + str([r for r in self.f.s.requests if r['model'] == 'gpt-6.3-astra']))
+        self.assertIn('PRIVATE', Path(self.listed()['Denied'][4]).read_text())
+
+    def test_leftover_exit_file_is_not_the_next_result(self):
+        # A Lead that died before reading it leaves this file beside the worker's session.
+        self.lead()
+        self.start('ALPHA')
+        self.finish('ALPHA', 't1')
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        ident, _, _, _, path = self.listed()['Alpha']
+        Path(path + '.exit').write_text(json.dumps(dict(type='error', errorMessage='OLD_FAILURE', stopReason='error')))
+        self.start('BETA', resume=ident)
+        self.core.terminals['t2'].kill()  # It ends without a word of its own.
+        wait(lambda: self.listed()['Beta'][3] == 'ended', 'the end of the worker')
+        self.quiet()
+        self.assertEqual(self.reports('OLD_FAILURE'), 0)
+
+    def test_worker_paused_during_a_command_stays_open(self):
+        # Only a failed request ends a worker, not an interrupted one.
+        self.lead()
+        self.f.s.edits = [('bash', dict(command='sleep 4248'))]
+        self.f.s.release['ALPHA'] = threading.Event()
+        self.f.s.release['ALPHA'].set()
+        self.assertIn('launched', self.ask(('subagent', dict(name='Alpha', agent='reviewer', task='ALPHA')))[0])
+        wait(lambda: self.processes('4248'), lambda: self.core.terminals['t1'].text())
+        ident = self.listed()['Alpha'][0]
+        self.assertIn('Interrupt requested', self.ask(('subagent_interrupt', {'id': ident}))[0])
+        wait(lambda: not self.processes('4248'), 'the end of the command')
+        self.core.terminals['t1'].expect('aborted')
+        self.quiet()
+        self.assertEqual(self.listed()['Alpha'][3], 'paused')
+        self.assertIsNone(self.core.terminals['t1'].proc.poll())
+
+    def claude_lead(self, **script):
+        """A Claude Lead with a running worker."""
+        self.claude(LAUNCH_IT=[dict(tool='subagent', input=script.pop('worker')), dict(text='LAUNCHED')], **script)
+        self.lead('--role', 'lead', '--model', 'opus', shows='orchestrator · claude-opus-5-6')
+        self.say('LAUNCH_IT', 'LAUNCHED')
+
+    def test_claude_lead_limited_while_a_worker_runs(self):
+        self.claude_lead(worker=self.launch('ALPHA')[1], GO_ON=[dict(text='WENT_ON')])
+        wait(lambda: 'ALPHA' in self.f.s.working, 'the worker')
+        self.limit.touch()
+        self.say('WORK', 'usage limit reached (five hour)')
+        count = self.turns()
+        self.finish('ALPHA', 't1')
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        wait(lambda: self.turns() > count, 'the turn for the report')
+        self.quiet()
+        self.assertEqual(self.turns(), count + 1)  # One attempt, not one after another.
+        self.limit.unlink()
+        self.coherent(self.say('GO_ON', 'WENT_ON'), 'LAUNCH_IT', 'REPORT_ALPHA', 'GO_ON')
+        self.assertEqual(self.reports('REPORT_ALPHA'), 1)
+
+    def test_claude_lead_limited_with_a_report_waiting(self):
+        self.claude_lead(worker=self.launch('ALPHA')[1], GO_ON=[dict(text='WENT_ON')],
+                         WORK=[dict(tool='bash', input=dict(command='cat gate'), limit=True)])
+        wait(lambda: 'ALPHA' in self.f.s.working, 'the worker')
+        self.tui.send(b'WORK\r')
+        gate = self.gate()
+        self.finish('ALPHA', 't1')
+        gate.close()
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        self.tui.expect('usage limit reached (five hour)')
+        self.quiet()
+        self.limit.unlink()
+        self.coherent(self.say('GO_ON', 'WENT_ON'), 'LAUNCH_IT', 'cat gate', 'REPORT_ALPHA', 'GO_ON')
+        self.assertEqual(self.reports('REPORT_ALPHA'), 1)
+
+    def test_claude_upgrade_by_reload(self):
+        self.claude_lead(worker=dict(self.launch('DO_ALPHA')[1], model='sonnet'), GO_ON=[dict(text='WENT_ON')],
+                         DO_ALPHA=[dict(tool='bash', input=dict(command='cat gate')), dict(text='REPORT_ALPHA', tool='subagent_done', input={})])
+        gate = self.gate()
+        # Another copy of the bridge stands for the new version.
+        index = self.f.agent / 'extensions/pi-harness/index.ts'
+        [bridge] = re.findall(r"const bridge = '(.+)/src/index\.ts'", index.read_text())
+        shutil.copytree(bridge, self.f.home / 'new-bridge', symlinks=True)
+        index.write_text(index.read_text().replace(bridge, str(self.f.home / 'new-bridge')))
+        self.tui.send(b'/reload\r')
+        self.tui.expect('Reloaded')
+        gate.close()
+        wait(lambda: 't1' in self.core.removed, lambda: 'end of ' + self.core.terminals['t1'].text())
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        wait(lambda: 'LAUNCH_IT' in str(self.claude_requests()[-1]) and 'REPORT_ALPHA' in str(self.claude_requests()[-1]), 'a turn with the report')
+        self.quiet()
+        self.coherent(self.say('GO_ON', 'WENT_ON'), 'LAUNCH_IT', 'REPORT_ALPHA', 'GO_ON')
+        self.assertEqual(self.reports('REPORT_ALPHA'), 1)
+        self.assertEqual(self.f.s.requests, [])
 
     def test_rpc_abort_delivers_once(self):
         # An attached client's abort leaves the queue alone, so Pi itself brings the report.

@@ -97,6 +97,14 @@ export default async function native(pi: ExtensionAPI) {
   pi.registerFlag('adopt-role-for', { type: 'string', description: 'Recover this exact session ID with --role under current policy' });
   let recoveryHint = '';
 
+  // Nobody watches a worker: tell its Lead why it ends, through the package's exit file, and exit.
+  function leave(ctx: ExtensionContext, reason: string) {
+    const file = process.env.PI_SUBAGENT_SESSION;
+    if (!panes || !file || file !== ctx.sessionManager.getSessionFile()) return;
+    ctx.shutdown(); // Ends Pi later, but also if the file cannot be written.
+    writeFileSync(file + '.exit', JSON.stringify({type: 'error', errorMessage: reason, stopReason: 'error'}));
+  }
+
   function stop(ctx: ExtensionContext, reason: string) {
     active = undefined;
     blocked = 'Role blocked: ' + reason;
@@ -104,12 +112,24 @@ export default async function native(pi: ExtensionAPI) {
     ctx.ui.setStatus(tag, recoveryHint || 'Role blocked · /role for details');
     ctx.ui.notify(blocked, 'error');
     if (!ctx.hasUI) console.error(blocked);
-    // Nobody watches a worker that never started: tell its Lead, through the package's exit file, and exit.
-    const file = process.env.PI_SUBAGENT_SESSION;
-    if (panes && starting && file && file === ctx.sessionManager.getSessionFile()) {
-      ctx.shutdown(); // Ends Pi later, but also if the file cannot be written.
-      writeFileSync(file + '.exit', JSON.stringify({type: 'error', errorMessage: blocked, stopReason: 'error'}));
-    }
+    if (starting) leave(ctx, blocked);
+  }
+
+  // A provider's own words can name the account, so the Lead gets only the kind of failure. Ours, from nix/bridge.nix, are safe.
+  const failure = (text: string) => text.startsWith('Claude stopped: ') ? text : `The model request failed (${
+    /\bflagged\b|content.?(?:policy|filter)|cybersecurity/i.test(text) ? 'refused by the provider\'s content filter' :
+    /usage.?limit|rate.?limit|quota|\b429\b/i.test(text) ? 'usage or rate limit' : /\b40[13]\b|auth|login|credential/i.test(text) ? 'login or access' :
+    /context|too (?:large|long)|token/i.test(text) ? 'conversation too large' : /network|fetch|connect|socket|time.?d? ?out|terminated/i.test(text) ? 'network' :
+    /\b5\d\d\b|overload|server/i.test(text) ? 'provider error' : 'unknown reason'}). The worker's session has the details.`;
+  // Retries are off, so a failed request, such as one over a usage limit, ends a worker's run. The package
+  // would leave it idle and its Lead waiting. A worker that has already reported keeps its own exit file.
+  if (child) {
+    let reported = false;
+    pi.on('tool_result', ({toolName, isError}) => { reported ||= !isError && ['subagent_done', 'caller_ping'].includes(toolName); });
+    pi.on('agent_settled', ({aborted}, ctx) => {
+      const last: any = ctx.sessionManager.getBranch().findLast(e => e.type === 'message');
+      if (!aborted && !reported && last?.message.stopReason === 'error') leave(ctx, failure(String(last.message.errorMessage)));
+    });
   }
 
   // Register only on the first lead assignment. That assignment can happen *after*

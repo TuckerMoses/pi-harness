@@ -6,8 +6,6 @@
 function keepReport(entries, index) {
     const text = ({ content }) => typeof content === "string" ? content
         : content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim();
-    const finishes = ({ content }) => Array.isArray(content) &&
-        content.some((block) => block.type === "toolCall" && block.name === "subagent_done");
     const newest = entries[index].message;
     const parts = [text(newest)];
     let closing = finishes(newest);
@@ -28,4 +26,12 @@ function keepReport(entries, index) {
         }
     }
     return parts.join("\n\n");
+}
+const finishes = ({ content }) => Array.isArray(content) &&
+    content.some((block) => block.type === "toolCall" && block.name === "subagent_done");
+// Pi asks the model once more after subagent_done. If that request fails, for example at a
+// usage limit, neither the error nor half an answer is the result.
+function reported(entries, index) {
+    const before = entries.slice(0, index).findLast((e) => e.type === "message" && e.message.role !== "toolResult");
+    return !!before && finishes(before.message);
 }

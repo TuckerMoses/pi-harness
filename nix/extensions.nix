@@ -157,7 +157,10 @@ in {
     adapter="$out/node_modules/@nubl/maestro/dist/maestro/adapters/pi"
     substituteInPlace "$adapter/session.js" \
       --replace-fail 'return { summary: texts.join("\n"), summarySource: "child" };' \
-        'return { summary: keepReport(entries, i), summarySource: "child" };'
+        'return { summary: keepReport(entries, i), summarySource: "child" };' \
+      --replace-fail 'const texts = msg.message.content.flatMap((block) => block.type === "text" && isString(block.text) && block.text.trim()' \
+        'if (msg.message.stopReason === "error" && reported(entries, i)) continue;
+        const texts = msg.message.content.flatMap((block) => block.type === "text" && isString(block.text) && block.text.trim()'
     cat ${./keep-report.js} >> "$adapter/session.js"
     grep -qF 'Is your task complete? If it is, call subagent_done now' "$adapter/child/done-nudge.js"
     test -s "$out/pi-extension/subagents/index.ts"
