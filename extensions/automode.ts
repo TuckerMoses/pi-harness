@@ -118,7 +118,7 @@ async function decide(state: string, policy: string, {worker, inspection}: Assig
 }
 
 // Reading, builds and tests skip review. Match the permission system's own parsed
-// units, never a wildcard: "git -C x commit -m 'a status b'" is not git status.
+// units, never a wildcard: "git -C x commit -m 'a status b'" is not git status, nor is "git -C 'a status b' push".
 // Anything unrecognized is merely reviewed, so prefer a false negative.
 const raw = String.raw;
 export const routine = new RegExp('^(?:' + [
@@ -131,7 +131,7 @@ export const routine = new RegExp('^(?:' + [
   raw`fd(?!.*\s["'\\]*(?:-\w*[xXHIu]|--(?:exec|hidden|no-ignore|unrestricted)))`,
   raw`sed\s+-n\s+(['"]?)[\d,$+~;p ]+p\1(?=(?:\s+(?!-)\S+)*\s*$)`,
   raw`awk(?!.*(?:[>|@]|system|getline|-f|-i|--))`,
-  raw`git(?:\s+(?:--no-pager|-C\s+(?!-)\S+))*\s+(?:status|diff|log|show|blame|ls-files|ls-tree|rev-parse|rev-list|` +
+  raw`git(?:\s+(?:--no-pager|-C\s+(?!-)[^\s"'\\]+))*\s+(?:status|diff|log|show|blame|ls-files|ls-tree|rev-parse|rev-list|` +
     raw`merge-base|describe|cat-file|shortlog|for-each-ref|check-ignore|diff-tree|worktree\s+list|stash\s+list|` +
     raw`remote(?=\s+-v\s*$|\s*$)|branch(?=(?:\s+(?:-a|-r|-vv?|--list|--show-current))*\s*$))` +
     raw`(?!.*\s["'\\]*(?:--(?:ou|op|ext|textconv)|-O))`,

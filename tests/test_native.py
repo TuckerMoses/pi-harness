@@ -1466,7 +1466,7 @@ export default pi => pi.registerCommand('back', {async handler(_, ctx) {
                    'timeout 5 grep -n FILE fixture 2>/dev/null', "sed -n '1,3p' fixture; rg -n FILE fixture",
                    'python3 -m unittest --help', f'head -c 9 {RUNTIME["pi"]}',
                    'cargo fmt --all -- --check', 'cargo fmt --check', 'cargo clippy --all', 'ruff check . --no-fix']
-        reviewed = ['git -C . commit -m "a status b"', 'find . -name fixture -delete', 'cat fixture > copy',
+        reviewed = ['git -C . commit -m "a status b"', 'git -C "a status b" push', "git --no-pager -C 'x log y' push", 'find . -name fixture -delete', 'cat fixture > copy',
                     'p=fixture; cat $p', 'sort -o copy fixture', 'grep -r FILE ~', 'sudo ls', 'ls $(touch copy)',
                     'rg --pre ./copy FILE', 'for f in fixture; do rm fixture; done', 'ls; rm fixture',
                     'cargo fmt', 'cargo fmt --all -- --checked', 'cargo clippy --fix', 'ruff check --fix .',

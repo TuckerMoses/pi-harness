@@ -51,6 +51,7 @@ flowchart TD
 **5. Workers.** Only the Lead can delegate. With the Herdr backend, each worker is a separate Pi process with its own role, model and context, and you can open its terminal and talk to it directly.
 - A worker starts from the Lead's written assignment, not from the conversation, and sends back one report.
 - The Lead can list, pause, end and resume its workers. Workers cannot start workers.
+- If a worker's model request fails, for example at a usage limit, it exits and the Lead is told why. The Lead can resume it later with its history.
 - With `accept`, the Lead's own Pi reruns a test command after the worker ends, so the result does not rest on the worker's word.
 - Writers that run at the same time need separate Git worktrees.
 
