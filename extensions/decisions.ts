@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { calculateCost, createProvider } from '@earendil-works/pi-ai/models';
 import { builtinProviders, getBuiltinClassifierModels } from '@earendil-works/pi-ai/providers/all';
-import type { ClassifierModel, ClassifierResult, ProviderClassifier } from '@earendil-works/pi-ai';
+import type { ClassifierContext, ClassifierModel, ClassifierResult, ProviderClassifier } from '@earendil-works/pi-ai';
 import type { ExtensionAPI, ExtensionContext, InputEvent } from '@earendil-works/pi-coding-agent';
 
 const criteria = {
@@ -41,18 +41,18 @@ function keyFile(engine: string) {
 }
 
 // Pi 1.10 has gateway models but no direct Google Decisions transport. Support
-// only the single text choice operation used here. Never surface provider bodies.
+// only the text choice operation used here. Never surface provider bodies.
 const gemini: ProviderClassifier = {
   async classify(model, context, options) {
     const result: ClassifierResult = {provider: model.provider, model: model.id, api: model.api,
       answers: {}, stopReason: 'error', timestamp: Date.now()};
     try {
-      if (!options?.apiKey || context.images?.length || Object.keys(context.questions).length !== 1 ||
-          context.questions.role?.type !== 'choice') return result;
+      const questions = Object.values(context.questions);
+      if (!options?.apiKey || context.images?.length || !questions.length || questions.some(q => q.type !== 'choice')) return result;
       const response = await (options.fetch ?? fetch)(model.baseUrl + '/decisions', {
         method: 'POST', signal: options.signal, redirect: 'error',
         headers: {'content-type': 'application/json', 'x-goog-api-key': options.apiKey},
-        body: JSON.stringify({model: model.id, input: JSON.stringify(context.state), questions: context.questions}),
+        body: JSON.stringify({model: model.id, input: typeof context.state === 'string' ? context.state : JSON.stringify(context.state), questions: context.questions}),
       });
       if (!response.ok) { await response.body?.cancel(); return result; }
       const body = await response.json();
@@ -85,16 +85,30 @@ function adapter(engine: string): [ClassifierModel<string>, ProviderClassifier] 
 }
 
 const unit = (x: number) => Number.isFinite(x) && x >= 0 && x <= 1;
-function decision(result: ClassifierResult, ms: number) {
-  const a = result.answers?.role;
+/** A complete answer to one choice question, its labels most likely first, or nothing. */
+export function answered(result: ClassifierResult, name: string, labels: Record<string, string>) {
+  const a = result.answers?.[name];
   if (result.stopReason !== 'stop' || a?.type !== 'choice' || typeof a.choice !== 'string' ||
-      !Object.hasOwn(criteria, a.choice) || !unit(a.confidence)) return;
+      !Object.hasOwn(labels, a.choice) || !unit(a.confidence)) return;
   const p = a.probabilities;
-  if (!p || Object.keys(p).length !== Object.keys(criteria).length ||
-      !Object.keys(criteria).every(k => Object.hasOwn(p, k) && unit(p[k])) ||
+  if (!p || Object.keys(p).length !== Object.keys(labels).length ||
+      !Object.keys(labels).every(k => Object.hasOwn(p, k) && unit(p[k])) ||
       Math.abs(Object.values(p).reduce((x, y) => x + y, 0) - 1) > 0.01) return;
-  const [first, second] = Object.keys(criteria).sort((x, y) => p[y] - p[x]);
-  if (p[a.choice] !== p[first]) return;
+  const ranked = Object.keys(labels).sort((x, y) => p[y] - p[x]);
+  if (p[a.choice] !== p[ranked[0]]) return;
+  return {choice: a.choice, confidence: a.confidence, probabilities: p, ranked};
+}
+
+/** Gemini's answers for the action reviewer. Its key is read for this request only. */
+export async function ask(questions: ClassifierContext['questions'], state: string, signal: AbortSignal) {
+  const [model, transport] = adapter('gemini');
+  return transport.classify(model, {state, questions}, {apiKey: keyFile('gemini'), signal});
+}
+
+function decision(result: ClassifierResult, ms: number) {
+  const a = answered(result, 'role', criteria);
+  if (!a) return;
+  const p = a.probabilities, [first, second] = a.ranked;
   const runner = a.choice === first ? second : first;
   const pct = (value: number) => (value * 100).toFixed(1) + '%';
   // Multidisciplinary work can split probability across several specialists.

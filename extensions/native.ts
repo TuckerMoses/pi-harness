@@ -2,7 +2,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
@@ -84,6 +84,7 @@ export default async function native(pi: ExtensionAPI) {
   let loaded = false;
   let connected = false;
   let startup: any;
+  let starting = false; // From the launch of this process to its first turn.
   let applying = false;
   let engine = 'unavailable';
   let classify: ReturnType<typeof import('./decisions.ts').default> | undefined;
@@ -103,6 +104,12 @@ export default async function native(pi: ExtensionAPI) {
     ctx.ui.setStatus(tag, recoveryHint || 'Role blocked · /role for details');
     ctx.ui.notify(blocked, 'error');
     if (!ctx.hasUI) console.error(blocked);
+    // Nobody watches a worker that never started: tell its Lead, through the package's exit file, and exit.
+    const file = process.env.PI_SUBAGENT_SESSION;
+    if (panes && starting && file && file === ctx.sessionManager.getSessionFile()) {
+      ctx.shutdown(); // Ends Pi later, but also if the file cannot be written.
+      writeFileSync(file + '.exit', JSON.stringify({type: 'error', errorMessage: blocked, stopReason: 'error'}));
+    }
   }
 
   // Register only on the first lead assignment. That assignment can happen *after*
@@ -392,6 +399,7 @@ export default async function native(pi: ExtensionAPI) {
 
   pi.on('session_start', async (event, ctx) => {
     startup = event;
+    starting = event.reason === 'startup';
     await restore(ctx, event.reason === 'startup');
     // /reload ends a running check and saves its report, which is then still unread.
     if (event.reason === 'reload' && active?.role === 'orchestrator') team?.wakeWhenIdle();
@@ -670,6 +678,7 @@ export default async function native(pi: ExtensionAPI) {
     return {action: 'continue'};
   });
   pi.on('before_agent_start', ({ systemPromptOptions }, ctx) => {
+    starting = false;
     const note = notes[models.find(name => choices.catalog[name] === ref(ctx.model)) ?? ''];
     if (active) systemPromptOptions.sections.managed_role = active.prompt + (note ? '\n' + note : '');
   });
@@ -701,12 +710,13 @@ export default async function native(pi: ExtensionAPI) {
   });
   if (auto && (!child || expanded)) {
     let refused = '';
-    const checkReviewer = (ctx: ExtensionContext, model: string) => {
+    // Without a model, the reviewer is not one of Pi's chat models. The role itself is still checked.
+    const checkReviewer = (ctx: ExtensionContext, model?: string) => {
       if (!active || blocked || ref(ctx.model) !== active.model) throw Error('Inactive role');
       // A worker must keep its own identity and fixed model during preflight.
       let checked: Role;
       try {
-        checked = child ? lookup(ctx, active.role, '', {model: active.model, effort: active.effort}, true) :
+        checked = child || !model ? lookup(ctx, active.role, '', {model: active.model, effort: active.effort}, true) :
           lookup(ctx, 'general', '', {model, effort: 'low'});
         refused = '';
       } catch (error) {
@@ -718,7 +728,7 @@ export default async function native(pi: ExtensionAPI) {
         }
         throw error;
       }
-      if (!checked.models.includes(model)) throw Error('Unauthorized reviewer');
+      if (model && !checked.models.includes(model)) throw Error('Unauthorized reviewer');
       return {role: active.role, worker: child, inspection: !active.tools.includes('write')};
     };
     // Keep the input and tool guards registered even if the optional adapter

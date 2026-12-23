@@ -132,6 +132,27 @@ in {
     substituteInPlace "$out/node_modules/@nubl/maestro/dist/maestro/adapters/pi/launch-resume.js" \
       --replace-fail '-''${timestampForFile(false)}.md`' '-''${timestampForFile(false)}-''${id}.md`' \
       --replace-fail '-resume-''${Date.now()}.sh`' '-resume-''${Date.now()}-''${id}.sh`'
+    # After /reload the package resumes through the closure of the build that Pi started with. In an
+    # upgraded Pi that is the old launcher. Hand the running kernel this build's own, as launches do.
+    substituteInPlace "$out/node_modules/@nubl/maestro/dist/maestro/runtime/pi-run-session.js" \
+      --replace-fail 'resumePi = state.resumePi;' 'resumePi = async (input) => {
+            const { taskId: id, name, message, autoExit, sessionPath: sessionId } = input;
+            const task = { id, name, prompt: message ?? "resumed session", role: "", cwd: process.cwd() };
+            const acquisition = { taskId: id, suppressed: false };
+            const spawnAttempt = async (_options, _index, acquisitionSignal) => {
+                state.pending.add(acquisition);
+                try {
+                    const cursor = getNewEntries(sessionId, 0).length;
+                    const owner = adapter(state.options.getLaunchSnapshot());
+                    const handle = await owner.resume({ name, message, autoExit, sessionId, acquisitionSignal });
+                    task.cwd = handle.cwd;
+                    return acquired(task, owner, handle, [], [], undefined, cursor, acquisition.suppressed);
+                }
+                finally { state.pending.delete(acquisition); }
+            };
+            try { return await state.kernel.spawn(task, { persistent: false, candidates: [{ model: "its saved model" }], spawnAttempt }); }
+            finally { prune(id); }
+        };'
     # Return a worker's report even when it adds a closing line. See keep-report.js.
     adapter="$out/node_modules/@nubl/maestro/dist/maestro/adapters/pi"
     substituteInPlace "$adapter/session.js" \

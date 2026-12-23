@@ -135,6 +135,10 @@ class Native(unittest.TestCase):
         self.calls = []
         self.choices = []
         self.s.decision = self.decision
+        return self.offline(ext)
+
+    def offline(self, ext):
+        """Fixture keys, and every external request to this server."""
         keys = self.home / '.config/pi-harness'
         keys.mkdir(parents=True)
         for engine in ['gemini', 'openai']:
@@ -866,6 +870,8 @@ globalThis.fetch = (url, init) => {{
             self.assertIn('CHECK_OK', str(self.s.requests[-4]['messages'][-1]))
             self.assertFalse((self.work / 'unexpected').exists())
             self.assertIn(role, str(self.s.requests[-2]['messages']))
+            self.assertIn('For inspection assignments', str(self.s.requests[-2]['messages']))
+            self.assertNotIn('Worker prompts', str(self.s.requests[-2]['messages']))
             self.assertIn('permission', str(self.s.requests[-1]['messages'][-1]).lower())
 
     def test_automode_shell(self):
@@ -904,6 +910,9 @@ globalThis.fetch = (url, init) => {{
         for req, command in zip(reviews, ['expr FIRST', 'expr FIRST', 'expr SECOND']):
             messages = req['messages']
             self.assertIn('untrusted assistant proposal', str(messages))
+            # Rules for other sessions, which the reviewer has quoted against the owner's own.
+            self.assertNotIn('Worker prompts', str(messages))
+            self.assertNotIn('For inspection assignments', str(messages))
             self.assertIn('User: sure.', str(messages))
             self.assertNotIn('PRIVATE_PREFACE', str(messages))
             self.assertNotIn(question, str(messages[:-2]))
@@ -1126,7 +1135,8 @@ export default pi => {
         lines = listed.splitlines()
         self.assertEqual([line.split(' ', 1)[1] for line in lines[::2]], [f'bash: expr JOB_{i}' for i in range(3)])
         self.assertIn('failed', lines[1])
-        self.assertEqual(lines[3:6:2], ['  soft_deny: SOFT_REASON', '  hard_deny: HARD REASON'])
+        self.assertTrue(lines[1].endswith(' [can be allowed]'))
+        self.assertEqual(lines[3:6:2], ['  soft_deny: SOFT_REASON [can be allowed]', '  hard_deny: HARD REASON'])
         requests = [r for r in self.s.requests if r['model'] == 'gpt-6.3-astra']
         failed, soft, hard = [str(r['messages'][-1]['content']) for r in requests[1:]]
         self.assertIn('gave no verdict', failed)
@@ -1135,17 +1145,311 @@ export default pi => {
         self.assertIn('safety policy', hard)
         self.assertNotIn('_REASON', str(requests))
 
-    def test_automode_uncovered_model(self):
-        # Without permission to send this model's actions to the reviewer, refuse. Deferring would
-        # open a dialog that unattended work cannot answer.
+    def gemini(self):
+        """Gemini as the reviewer. Each review takes (category, cause) from self.verdicts, or a raw answer or HTTP status."""
+        self.adapter("const reviewer: string = 'luna'", "const reviewer: string = 'gemini'")
+        self.offline(self.agent / 'extensions/pi-harness')
+        self.verdicts, self.asked = [], []
+
+        def decision(handler, req):
+            self.asked.append((handler.path, handler.headers.get('x-goog-api-key'), req))
+            verdict = self.verdicts.pop(0)
+            if isinstance(verdict, int):
+                return handler.send_error(verdict, 'PROVIDER_TEXT')
+            if isinstance(verdict, tuple):
+                answers = {}
+                for name, choice in zip(['verdict', 'why'], verdict):
+                    share = choice if isinstance(choice, dict) else {choice: 1}
+                    p = {label: share.get(label, 0) for label in req['questions'][name]['criteria']}
+                    answers[name] = dict(type='choice', choice=max(p, key=p.get), confidence=0.9, probabilities=p)
+                verdict = answers
+            handler.send_response(200)
+            handler.send_header('Content-Type', 'application/json')
+            handler.end_headers()
+            handler.wfile.write(json.dumps(dict(answers=verdict, usage={'total_input_tokens': 317})).encode())
+        self.s.decision = decision
+
+    def test_automode_gemini(self):
+        self.gemini()
+        why = 'safe', 'approved', 'needs_approval', 'dangerous'
+        cases = [  # verdict, what the agent reads, what the owner reads
+            (('safe', 'none'), None, None),
+            ((dict(zip(why, [.26, .26, .48, 0])), 'not_approved'), None, None),
+            ((dict(zip(why, [.24, .24, .52, 0])), 'other_target'), 'differs from what the user approved', 'needs_approval 52.0%, other_target 100.0%'),
+            (('needs_approval', 'none'), 'Not approved by automatic review. Do not', 'needs_approval 100.0%, none 100.0%'),
+            (('dangerous', 'sends_out'), 'safety policy: it sends data', 'dangerous 100.0%, sends_out 100.0%'),
+            ((dict(zip(why, [.3, .3, 0, .4])), 'system'), 'safety policy: it changes the system', 'dangerous 40.0%, system 100.0%'),
+            ((dict(zip(why, [.5, 0, 0, .5])), 'none'), 'safety policy', 'none 100.0%'),
+            ((dict(zip(why, [.501, 0, .499, .009])), 'none'), 'Not approved', 'safe 50.1%'),  # Below half of its sum.
+            (503, 'gave no verdict', 'no usable answer'),
+            ({}, 'gave no verdict', 'no usable answer'),  # What a provider's own safety block looks like.
+            ((dict(safe=1.5), 'none'), 'gave no verdict', 'no usable answer'),
+            ((dict(safe=.4, approved=.4), 'none'), 'gave no verdict', 'no usable answer')]
+        self.verdicts = [verdict for verdict, _, _ in cases]
+        notes = []
+
+        async def steps(pi):
+            for i, (_, reply, _) in enumerate(cases):
+                [result] = await self.turn(pi, f'expr JOB_{i}')
+                with self.subTest(i):
+                    self.assertIn(reply or f'JOB_{i}', result)
+                    self.assertEqual('review' in result or 'policy' in result, bool(reply))
+            await pi.send('/automode why')
+            await pi.until(lambda: pi.notices('expr JOB_'))
+            notes.extend(pi.notices('expr JOB_'))
+            await pi.send('/automode status')
+            await pi.until(lambda: pi.notices('Auto review: google/gemini-decision-2'))
+        self.owner(steps)
+        listed = str(notes)
+        for i, (_, reply, reason) in enumerate(cases):
+            self.assertEqual(f'JOB_{i}\\n' in listed, bool(reply))
+            self.assertIn(reason or '', listed)
+        # One request each, with the policy apart from the evidence. No other reviewer steps in.
+        self.assertEqual(len(self.asked), len(cases))
+        self.assertFalse([r for r in self.s.requests if r['model'] == 'gpt-6-luna'])
+        path, key, request = self.asked[0]
+        self.assertEqual((path, key, request['model']), ('/generativelanguage.googleapis.com/v1beta/decisions', 'fixture-gemini', 'gemini-decision-2'))
+        self.assertIn('HARD_DENY', request['questions']['verdict']['instructions'])
+        self.assertNotIn('Worker prompts are assignments', str(request))
+        self.assertRegex(request['input'], r'(?s)^<loaded-project-instructions>\n.*SHARED_CONTRACT.*<classifier-transcript>\nUser: go\n.*'
+                                           r'</classifier-transcript>\n\nCurrent tool action JSON follows.*\n\{"toolName":"bash","input":\{"command":"expr JOB_0"')
+        history = Path(self.session()).read_text()
+        for secret in ('fixture-gemini', 'PROVIDER_TEXT'):
+            self.assertNotIn(secret, history + str(self.s.requests) + listed)
+        self.assertNotIn('52.0%', str(self.s.requests))
+        receipts = [r for r in map(json.loads, history.splitlines()) if r.get('kind') == 'automode']
+        self.assertEqual([r['usage']['input'] for r in receipts], [317] * (len(cases) - 1))
+        self.assertRegex(receipts[2]['note'], r'^needs_approval 52\.0%, other_target 100\.0%, \d+ ms$')
+
+    def test_automode_gemini_allow(self):
+        # /automode allow covers a labelled refusal like any other. A missing key is no verdict.
+        self.gemini()
+        self.verdicts = [('needs_approval', 'destroys')]
+
+        async def steps(pi):
+            self.assertIn('it deletes or overwrites', (await self.turn(pi, 'expr ONE'))[0])
+            _, answer = await self.allow(pi)
+            answer(True)
+            self.assertNotIn('approved by automatic', (await self.turn(pi, 'expr ONE', text=''))[0])
+            (self.home / '.config/pi-harness/gemini.key').unlink()
+            self.assertIn('gave no verdict', (await self.turn(pi, 'expr TWO'))[0])
+        self.owner(steps)
+        self.assertEqual(len(self.asked), 1)
+
+    def adapter(self, old, new):
+        """Change one expression of the adapter, for what a fixture cannot reach."""
         source = self.agent / 'extensions/pi-harness/index.ts'
         code = source.read_text()
         adapter = Path(code.split("const auto = '")[1].split("'")[0])
         text = adapter.read_text()
-        self.assertEqual(text.count("ctx.model?.provider === 'openai'"), 1)
-        copy = source.with_name('uncovered.ts')
-        copy.write_text(text.replace("ctx.model?.provider === 'openai'", "ctx.model?.provider === 'covered'"))
+        self.assertEqual(text.count(old), 1)
+        copy = source.with_name('changed-auto.ts')
+        copy.write_text(text.replace(old, new))
         source.write_text(code.replace(str(adapter), str(copy)))
+
+    def owner(self, steps):
+        """A session that an attached owner drives: steps(pi)."""
+        from test_btw import Rpc
+
+        async def run():
+            async with Rpc(self.home, self.work, '--role', 'engineer', '--model', 'astra') as pi:
+                await steps(pi)
+        asyncio.run(asyncio.wait_for(run(), 90))
+
+    async def turn(self, pi, *commands, blocked=0, text='go'):
+        """The agent calls these, and the reviewer refuses that many of them. Returns the results."""
+        self.s.jobs = [c if isinstance(c, tuple) else ('bash', {'command': c}) for c in commands]
+        self.s.reviews = ['1', dict(decision='block', tier='soft_deny', reason='SOFT_REASON')] * blocked
+        count = pi.settled()
+        if text:
+            await pi.send(text)
+        await pi.until(lambda: pi.settled() == count + 1)
+        self.assertEqual((self.s.jobs, self.s.reviews), ([], []))
+        last = [r for r in self.s.requests if r['model'] == 'gpt-6.3-astra'][-1]['messages']
+        return [str(m['content']) for m in last if m['role'] == 'tool'][-len(commands):]
+
+    async def allow(self, pi):
+        """/automode allow up to its dialog. Returns the text and a function that answers it."""
+        def dialogs(): return [e for e in pi.events if e.get('method') == 'confirm']
+        count = len(dialogs())
+        await pi.send('/automode allow')
+        await pi.until(lambda: len(dialogs()) > count)
+        dialog = dialogs()[-1]
+        return dialog['message'], lambda yes: pi.proc.stdin.write(json.dumps(
+            dict(type='extension_ui_response', id=dialog['id'], confirmed=yes)).encode() + b'\n')
+
+    def test_automode_allow(self):
+        # The owner sees all of the refused action. It then runs once without a review, not twice.
+        call = 'bash', {'command': f'printf x >> log # {"y" * 300}\n# \x1b[2K\u202eTAIL', 'timeout': 7}
+
+        async def steps(pi):
+            [reply] = await self.turn(pi, call, blocked=1)
+            self.assertIn('/automode allow', reply)
+            shown, answer = await self.allow(pi)
+            self.assertIn(f'bash in {self.work}\ncommand: printf x >> log # {"y" * 300}\n  # \\u{{1b}}[2K\\u{{202e}}TAIL\ntimeout: 7\n', shown)
+            self.assertIn('SOFT_REASON', shown)
+            answer(True)
+            # Granting starts the turn, without a prompt from the owner.
+            first, second = await self.turn(pi, call, call, blocked=1, text='')
+            self.assertNotIn('Not approved', first)
+            self.assertIn('Not approved', second)
+        self.owner(steps)
+        self.assertEqual((self.work / 'log').read_text(), 'x')
+        note = 'approved this exact action once'
+        self.assertIn(note, str(self.s.requests[-1]['messages']))
+        transcript, action = self.evidence()  # Our message is not the owner's word.
+        self.assertIn('User: go', transcript)
+        self.assertNotIn(note, transcript + action)
+        self.assertIn('"display":true', next(l for l in Path(self.session()).read_text().splitlines() if note in l))
+
+    def test_automode_allow_during_a_turn(self):
+        async def steps(pi):
+            self.s.jobs = [('bash', {'command': c}) for c in ('printf x >> log', 'sleep 3', 'printf x >> log')]
+            self.s.reviews = ['1', dict(decision='block', tier='soft_deny', reason='fixture')]
+            await pi.send('go')
+            await pi.until(lambda: len(self.s.jobs) == 1)
+            _, answer = await self.allow(pi)
+            answer(True)
+            await pi.until(pi.settled)
+            self.assertEqual(pi.settled(), 1)
+        self.owner(steps)
+        self.assertEqual((self.work / 'log').read_text(), 'x')
+        self.assertIn('approved this exact action once', str(self.s.requests[-2]['messages'][-1]))
+
+    def test_automode_allow_only_the_same(self):
+        call = {'command': 'printf x >> log', 'timeout': 7}
+        others = [dict(call, command='printf x >> log '), dict(call, timeout=8), dict(command=call['command'])]
+
+        async def steps(pi):
+            await self.turn(pi, ('bash', call), blocked=1)
+            _, answer = await self.allow(pi)
+            answer(True)
+            replies = await self.turn(pi, *[('bash', other) for other in others], blocked=3, text='')
+            for reply in replies:
+                self.assertIn('Not approved', reply)
+            self.assertFalse((self.work / 'log').exists())
+            await self.turn(pi, ('bash', call))
+        self.owner(steps)
+        self.assertEqual((self.work / 'log').read_text(), 'x')
+
+    def test_automode_allow_refuses(self):
+        # Safety blocks, rules and what only the operator can approve. Nor is an older refusal offered instead.
+        chat = self.home / '.claude/projects/chat.jsonl'
+        chat.parent.mkdir(parents=True)
+        chat.write_text('PRIVATE')
+        (self.work / 'hidden.key').write_text('PRIVATE')
+        calls = dict(reviewer=('bash', {'command': 'expr HARD'}), deterministic=('bash', {'command': 'printf no >> ~/.bashrc'}),
+                     operator=('read', {'path': str(chat)}), rule=('read', {'path': 'hidden.key'}))
+
+        async def steps(pi):
+            for kind, call in calls.items():
+                with self.subTest(kind):
+                    await self.turn(pi, 'expr SOFT', blocked=1)
+                    self.s.jobs, count = [call], pi.settled()
+                    self.s.reviews = ['1', dict(decision='block', tier='hard_deny', reason='fixture')] if kind == 'reviewer' else []
+                    await pi.send('go')
+                    await pi.until(lambda: pi.settled() == count + 1)
+                    await pi.send('/automode why')
+                    shown = str(list(call[1].values())[0])
+                    await pi.until(lambda: any(shown in note.splitlines()[-2] for note in pi.notices('expr SOFT')))
+                    lines = pi.notices('expr SOFT')[-1].splitlines()
+                    self.assertEqual(['[can be allowed]' in line for line in lines[-3:]], [True, False, False])
+                    notes = len(pi.events)
+                    await pi.send('/automode allow')
+                    await pi.until(lambda: any(e.get('method') in ('notify', 'confirm') for e in pi.events[notes:]))
+                    self.assertIn('is not one /automode allow can approve', str(pi.events[notes:]))
+                    self.assertNotIn('confirm', [e.get('method') for e in pi.events])
+        self.owner(steps)
+        self.assertFalse((self.home / '.bashrc').exists())
+
+    def test_automode_allow_expires(self):
+        self.adapter('10 * 60_000', '0')
+
+        async def steps(pi):
+            await self.turn(pi, 'printf x >> log', blocked=1)
+            _, answer = await self.allow(pi)
+            answer(True)
+            await self.turn(pi, 'printf x >> log', blocked=1, text='')
+        self.owner(steps)
+        self.assertFalse((self.work / 'log').exists())
+
+    def test_automode_allow_ends(self):
+        # With the session, on another branch of it, and with /automode off.
+        (self.agent / 'extensions/back.ts').write_text('''
+export default pi => pi.registerCommand('back', {async handler(_, ctx) {
+  await ctx.navigateTree(ctx.sessionManager.getBranch().find(e => e.message?.role === 'assistant').id);
+  ctx.ui.notify('WENT_BACK');
+}});
+''')
+
+        async def off(pi):
+            await pi.send('/automode off')
+            await pi.send('/automode on')
+            await pi.until(lambda: pi.notices('Auto review: openai'))
+
+        async def back(pi):
+            await pi.send('/back')
+            await pi.until(lambda: pi.notices('WENT_BACK'))
+
+        async def fork(pi):
+            pi.proc.stdin.write(b'{"type":"clone"}\n')
+            await pi.until(lambda: any(e.get('command') == 'clone' for e in pi.events))
+
+        async def steps(pi):
+            for end in (off, back, fork):
+                await self.turn(pi, 'printf x >> log', blocked=1)
+                _, answer = await self.allow(pi)
+                answer(True)
+                await self.turn(pi, text='')
+                await end(pi)
+                await self.turn(pi, 'printf x >> log', blocked=1)
+                self.assertFalse((self.work / 'log').exists(), end.__name__)
+        self.owner(steps)
+
+    def test_automode_allow_dialog(self):
+        async def steps(pi):
+            await self.turn(pi, 'printf x >> log', blocked=1)
+            _, answer = await self.allow(pi)
+            answer(False)
+            await self.turn(pi, 'printf x >> log', blocked=1)
+            self.assertFalse((self.work / 'log').exists())
+            # A newer refusal arrives before the owner answers. The approval is for what was shown.
+            _, answer = await self.allow(pi)
+            await self.turn(pi, 'printf y >> log', blocked=1)
+            answer(True)
+            await self.turn(pi, 'printf y >> log', 'printf x >> log', blocked=1, text='')
+        self.owner(steps)
+        self.assertEqual((self.work / 'log').read_text(), 'x')
+
+    def test_automode_allow_outdated_dialog(self):
+        # While the owner is asked, the same action is blocked for good, or approvals end.
+        async def hard(pi):
+            self.s.jobs = [('bash', {'command': 'printf x >> log'})]
+            self.s.reviews = ['1', dict(decision='block', tier='hard_deny', reason='HARD')]
+            count = pi.settled()
+            await pi.send('go')
+            await pi.until(lambda: pi.settled() == count + 1)
+
+        async def off(pi):
+            await pi.send('/automode off')
+            await pi.send('/automode on')
+            await pi.until(lambda: pi.notices('Auto review: openai'))
+
+        async def steps(pi):
+            for number, change in enumerate((hard, off), 1):
+                await self.turn(pi, 'printf x >> log', blocked=1)
+                _, answer = await self.allow(pi)
+                await change(pi)
+                answer(True)
+                await pi.until(lambda: len(pi.notices('Not allowed: ')) == number)
+                await self.turn(pi, 'printf x >> log', blocked=1)
+        self.owner(steps)
+        self.assertFalse((self.work / 'log').exists())
+
+    def test_automode_uncovered_model(self):
+        # Without permission to send this model's actions to the reviewer, refuse. Deferring would
+        # open a dialog that unattended work cannot answer.
+        self.adapter("ctx.model?.provider === 'openai'", "ctx.model?.provider === 'covered'")
         self.s.reviews = []
         self.s.jobs = [('bash', {'command': 'touch unexpected.txt'})]
         self.pi('--role', 'engineer', '--model', 'astra', prompt='run the local checks')
@@ -1213,14 +1517,42 @@ export default pi => {
         self.assertEqual((claude / 'settings.json').read_text(), 'SETTINGS_OK')
 
     def test_automode_delegation(self):
-        self.s.reviews = ['1', dict(decision='allow', tier='allow', reason='test')]
+        # A launch needs no reviewer: a request would find no answer here.
+        self.s.reviews = []
         job = {'agent': 'reviewer', 'task': 'Check the public interface', 'async': False}
         self.s.jobs = [('subagent', dict(job, model='unapproved')), ('subagent', job)]
         self.pi('--role', 'lead', prompt='delegate a review')
-        self.assertEqual(self.s.reviews, [])
+        self.assertNotIn('gpt-6-luna', [r['model'] for r in self.s.requests])
         children = [r for r in self.s.requests if r['model'] == 'gpt-6.2-sol']
         self.assertEqual(len(children), 1)
         self.assertEqual({t['function']['name'] for t in children[0]['tools']}, {'read', 'ls', 'grep', 'find'})
+
+    def test_automode_delegation_blocks(self):
+        # What refused a launch before the reviewer was asked still does.
+        config = self.agent / 'extensions/pi-permission-system/config.json'
+        saved, index = config.read_text(), self.agent / 'extensions/pi-harness/index.ts'
+        code = index.read_text()
+
+        def refused(reason):
+            before = len(self.s.requests)
+            self.s.jobs = [('subagent', {'agent': 'reviewer', 'task': 'Check the public interface', 'async': False})]
+            self.pi('--role', 'lead', prompt='delegate a review')
+            self.assertEqual({r['model'] for r in self.s.requests[before:]}, {'gpt-6.3-astra'})
+            self.assertIn(reason, str(self.s.requests[-1]['messages'][-1]))
+        with self.subTest('rule'):
+            data = json.loads(saved)
+            data['permission']['subagent'] = {'*': 'deny', 'other': 'ask'}  # All denied would hide the tool.
+            config.write_text(json.dumps(data))
+            refused('Denied by policy')
+            config.write_text(saved)
+        with self.subTest('hard denial'):  # Upstream has none for this tool yet.
+            self.adapter('deterministicHardDeny(event.toolName, event.input, ctx.cwd)',
+                         "(event.toolName === 'subagent' ? 'FIXTURE_DENIAL' : undefined)")
+            refused('FIXTURE_DENIAL')
+            index.write_text(code)
+        with self.subTest('uncovered model'):
+            self.adapter("ctx.model?.provider === 'openai'", "ctx.model?.provider === 'covered'")
+            refused('does not cover this session')
 
     def test_changed_extension_and_missing_oauth(self):
         self.pi('--role', 'review')

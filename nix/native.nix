@@ -1,4 +1,4 @@
-{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, todo ? false, memory ? false, bridge ? null, bench ? null, reviewClaude ? false, router ? "local", web ? null, sandbox ? null }:
+{ pkgs, extensions, runtime, panes ? false, autoMode ? false, expandedRoles ? false, recovery ? false, capture ? false, todo ? false, memory ? false, bridge ? null, bench ? null, reviewClaude ? false, reviewer ? "luna", router ? "local", web ? null, sandbox ? null }:
 assert !expandedRoles || autoMode;
 assert sandbox == null || autoMode;
 let
@@ -44,6 +44,8 @@ let
     substitute ${../extensions/automode.ts} "$out" \
       --replace-fail '@service@' '${extensions.permissions}/src/service.ts' \
       --replace-fail '@git@' '${pkgs.gitMinimal}/bin/git' \
+      --replace-fail '@reviewer@' '${reviewer}' \
+      --replace-fail '@decisions@' '${../extensions/decisions.ts}' \
       --replace-fail '@automode@' '${extensions.automode}/extensions'
   '';
   # Paths and commands only: the store is world-readable.

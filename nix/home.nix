@@ -20,7 +20,7 @@ let
     // lib.optionalAttrs cfg.browser.enable { inherit preview; });
   native = import ./native.nix {
     inherit pkgs extensions panes capture recovery todo memory autoMode expandedRoles web;
-    inherit (cfg.native) router;
+    inherit (cfg.native) router reviewer;
     # Not part of the policy: it limits what an approved command reaches, not what is approved.
     sandbox = if cfg.native.sandbox.enable then cfg.native.sandbox else null;
     runtime = bench.nativeRuntime;
@@ -81,7 +81,7 @@ in {
       default = "openai";
       description = "Base role defaults. The mixed Claude preset includes /role benchmark and requires Herdr.";
     };
-    native.reviewClaude = lib.mkEnableOption "send Claude actions, instructions and selected history to OpenAI Luna for approval review";
+    native.reviewClaude = lib.mkEnableOption "send Claude actions, instructions and selected history to the configured native.reviewer (OpenAI or Google) for approval review";
     native.capture = lib.mkEnableOption "bounded previews and branch-local paging for oversized native results in direct shell roles and Herdr shell workers";
     native.recovery = lib.mkEnableOption "branch-local reminders and recall after ordinary Pi compaction";
     native.todo = lib.mkEnableOption "a visible task list that survives compaction and reload";
@@ -92,7 +92,15 @@ in {
       description = "Search provider that receives the Researcher's web queries. Also lets that role read public pages. Null keeps it local.";
     };
     native.memory = lib.mkEnableOption "long-term notes that the agent keeps itself, for you and for each project";
-    native.autoMode = lib.mkEnableOption "pi-automode review of shell and delegation asks via OpenAI subscription Luna";
+    native.autoMode = lib.mkEnableOption "pi-automode review of shell and outside-path asks by native.reviewer";
+    native.reviewer = lib.mkOption {
+      type = lib.types.enum [ "luna" "gemini" ];
+      default = "luna";
+      description = ''
+        Model that judges those asks. "luna" uses the OpenAI subscription. "gemini" sends the commands and recent messages
+        to Google's paid Gemini Decision 2, with the key in ~/.config/pi-harness/gemini.key, and has no fallback.
+      '';
+    };
     native.sandbox = {
       enable = lib.mkEnableOption "bubblewrap around agent shell commands, in direct sessions and Herdr workers (requires autoMode)";
       writable = strings path [ "~/build" ] "Directories agent commands may write, besides the working directory, its Git data and /tmp.";

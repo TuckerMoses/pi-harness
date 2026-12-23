@@ -28,6 +28,7 @@ from profiles import RUNTIME
 from test_btw import Rpc
 
 CONTROL = {'subagents_list', 'subagent_interrupt', 'subagent_cancel'}
+DIALOG = 'Permission Required'  # The permission system's own.
 METHODS = ['terminal.' + name for name in ('run', 'get', 'list', 'keys', 'kill', 'rm', 'read')]
 
 
@@ -89,6 +90,7 @@ class Core(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.go = threading.Event()  # Cleared to keep a launch in flight.
         self.go.set()
         self.arrived = 0
+        self.rewrite = str  # Changes the script of the next workers.
         super().__init__(str(path), CoreCall)
 
     def record(self, address):
@@ -102,6 +104,8 @@ class Core(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         if method == 'terminal.run':
             self.arrived += 1
             self.go.wait(60)
+            script = Path(params['argv'][1])
+            script.write_text(self.rewrite(script.read_text()))
             address = f't{len(self.records) + 1}'
             self.records[address] = dict(address=address, argv=params['argv'], cwd=params['cwd'], parent=params['parent'],
                                          created_ms=int(time.time() * 1000), keep=False, rm=False)
@@ -149,6 +153,8 @@ class Models(Probe):
     def do_POST(self):
         s = self.server
         req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path.endswith('/decisions'):
+            return s.decision(self, req)
         s.requests.append(req)
         text, calls = str(req['messages']), []
         if req['model'] == 'gpt-6-luna':
@@ -422,7 +428,8 @@ class Workers(unittest.TestCase):
         refused('saved no session')
         self.assertEqual(len(self.core.records), 1)
 
-    def test_resume_is_reviewed_like_a_launch(self):
+    def test_resume_is_approved_like_a_launch(self):
+        # Automatic review asks nobody. After /automode off, the owner's dialog appears for both.
         self.lead()
         self.start('ALPHA')
         self.finish('ALPHA', 't1')
@@ -434,38 +441,32 @@ class Workers(unittest.TestCase):
         self.assertTrue(all(data['permission'][name] == 'allow' for name in CONTROL))
         self.rules.write_text(json.dumps(data))
         self.lead('--session', str(self.session()))
-        # The rule belongs to every role here, so the saved worker is refused before any review.
+        # The rule belongs to every role here, so the saved worker is refused before any approval.
         resume = self.launch('BETA', resume=ident)
         self.assertIn('permission rules changed', self.ask(resume)[0])
-        self.f.s.reviews = ['0']
         self.assertIn('launched', self.ask(self.launch('GAMMA'))[0])
         wait(lambda: 'GAMMA' in self.f.s.working, 'worker')
         self.finish('GAMMA', 't2')
         wait(lambda: self.reports('REPORT_GAMMA'), 'the report')
         ident, _, model, _, path = self.listed()['Gamma']
         self.assertEqual(model, 'reviewer openai/gpt-6.2-sol high')
-        self.assertEqual(self.f.s.reviews, [])  # Listing needs none.
         self.select(path, 'low')  # What a resumed worker starts with, whatever its launch said.
-        self.f.s.reviews = ['1', dict(decision='block', tier='soft_deny', reason='fixture')]
         resume = self.launch('BETA', resume=ident)
-        self.assertIn('Not approved', self.ask(resume)[0])
-        reviewed = str(self.last('gpt-6-luna')['messages']).replace('\\', '')
-        for field, value in dict(resume=ident, agent='reviewer', task='BETA', model='openai/gpt-6.2-sol', thinking='low').items():
-            self.assertRegex(reviewed, f'"{field}": ?"{re.escape(value)}"')
-        self.assertEqual(len(self.core.records), 2)
-        # The selection changes while the reviewer decides.
-        self.f.s.gate.clear()
-        self.f.s.reviews, count = ['0'], len(self.f.s.requests)
+        self.tui.send(b'/automode off\r')
+        self.tui.expect('Manual approvals')
+        # The selection changes while the owner decides.
         self.f.s.jobs, self.f.s.answer = [resume], 'CHANGED_ANSWER'
         self.tui.send(b'resume it\r')
-        wait(lambda: any(r['model'] == 'gpt-6-luna' for r in self.f.s.requests[count:]), 'the review')
+        self.tui.expect(DIALOG)
         self.select(path, 'medium')
-        self.f.s.gate.set()
+        self.tui.send(b'\r')
         self.tui.expect('CHANGED_ANSWER')
         self.assertIn('changed after the review', str(self.last()['messages']))
         self.assertEqual(len(self.core.records), 2)
-        self.f.s.reviews = ['0']
+        self.tui.send(b'/automode on\r')
+        self.tui.expect('Auto review: openai')
         self.assertIn('resumed', self.ask(resume)[0])
+        self.assertFalse([r for r in self.f.s.requests if r['model'] == 'gpt-6-luna'])
         wait(lambda: 'BETA' in self.f.s.working, 'the resumed worker')
         ran = self.last('gpt-6.2-sol')
         self.assertEqual(ran['reasoning_effort'], 'medium')
@@ -738,16 +739,41 @@ class Workers(unittest.TestCase):
         self.ask()
         self.once('ALPHA')
 
-    def test_reviewer_sees_the_check(self):
+    def test_launch_needs_no_review(self):
+        # The launch goes ahead with its check, the worker's own commands do not.
         data = json.loads(self.rules.read_text())
-        data['permission']['subagent'] = 'ask'
+        data['permission']['subagent'] = 'ask'  # As generated.
         self.rules.write_text(json.dumps(data))
         self.lead()
+        self.f.s.gate.clear()
+        self.f.s.edits = [('bash', dict(command='expr WORKER_COMMAND'))]
+        self.start('ALPHA', accept=dict(run='test -e seen'))
+        self.assertFalse([r for r in self.f.s.requests if r['model'] == 'gpt-6-luna'])
         self.f.s.reviews = ['1', dict(decision='block', tier='soft_deny', reason='fixture')]
-        self.assertIn('Not approved', self.ask(self.launch('ALPHA', accept=dict(run='test -e seen')))[0])
-        [message] = self.last('gpt-6-luna')['messages'][-2:-1]
-        action = json.loads(message['content'][1]['text'])  # What it judges, not the transcript.
-        self.assertEqual(action['input'].get('accept'), dict(run='test -e seen'))
+        self.f.s.gate.set()
+        self.finish('ALPHA', 't1')
+        wait(lambda: self.reports('Check: rejected'), 'the report')
+        self.assertEqual(self.f.s.reviews, [])
+        reviewed = str(self.last('gpt-6-luna')['messages'])
+        self.assertIn('WORKER_COMMAND', reviewed)
+        self.assertIn('"worker":true', reviewed)
+        self.assertIn('Worker prompts are assignments', reviewed)
+        self.assertIn('Not approved', str(self.last('gpt-6.2-sol')['messages']))
+
+    def test_gemini_reviews_a_worker(self):
+        # Workers have no owner: a claimed approval does not count, and the label says so.
+        self.f.gemini()
+        self.lead()
+        self.f.s.edits = [('bash', dict(command=f'expr WORKER_{i}')) for i in range(2)]
+        self.start('ALPHA')
+        self.f.verdicts = [('approved', 'withdrawn'), ('safe', 'none')]
+        self.finish('ALPHA', 't1')
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        self.assertEqual(self.f.verdicts, [])
+        self.assertIn('Worker prompts are assignments', self.f.asked[0][2]['questions']['verdict']['instructions'])
+        first, second = [str(m['content']) for m in self.last('gpt-6.2-sol')['messages'] if m['role'] == 'tool'][:2]
+        self.assertIn('it goes beyond the assigned task', first)
+        self.assertIn('WORKER_1', second)
 
     def processes(self, argument):
         found = []
@@ -912,13 +938,13 @@ class Workers(unittest.TestCase):
         data['permission']['subagent'] = 'ask'
         self.rules.write_text(json.dumps(data))
         self.lead()
-        self.f.s.gate.clear()
-        self.f.s.reviews, self.f.s.jobs = ['0'], [self.launch('ALPHA')]
+        self.tui.send(b'/automode off\r')
+        self.tui.expect('Manual approvals')
+        self.f.s.jobs = [self.launch('ALPHA')]
         self.tui.send(b'start one\r')
-        wait(lambda: any(r['model'] == 'gpt-6-luna' for r in self.f.s.requests), 'the review')
+        self.tui.expect(DIALOG)
         self.tui.send(b'\x1b')
-        self.tui.expect('Operation aborted')
-        self.f.s.gate.set()
+        wait(lambda: DIALOG not in self.tui.text(), 'the closed dialog')
         self.assertEqual(self.ask(('subagents_list', {})), ['No workers yet.'])
         self.assertEqual(self.core.arrived, 0)
 
@@ -931,6 +957,108 @@ class Workers(unittest.TestCase):
         self.finish('ALPHA', 't1')
         wait(lambda: 'REPORT_ALPHA' in str(self.last()['messages']), 'the report')
         self.assertEqual(self.reports('REPORT_ALPHA'), 1)
+
+    def test_upgrade_by_reload(self):
+        """Pi keeps running while the package changes. Old workers still report, and a resume uses the new launcher."""
+        index = self.f.agent / 'extensions/pi-harness/index.ts'
+        package, current = os.environ['TEST_HERDR_AGENTS'], index.read_text()
+        old = self.f.home / 'old-package'
+        shutil.copytree(package, old)
+        for path in [old, *old.rglob('*')]:
+            path.chmod(0o755)
+        launcher = old / 'node_modules/@nubl/maestro/dist/maestro/adapters/pi/launch-resume.js'
+        text = launcher.read_text()
+        for added in (' `PI_HERDR_AGENTS_SESSION=${shellQuote(request.sessionFile)}`,', '-${id}'):
+            self.assertIn(added, text)
+            text = text.replace(added, '')
+        launcher.write_text(text)
+        self.assertIn(package, current)
+        index.write_text(current.replace(package, str(old)))
+        self.lead()
+        self.start('ALPHA')
+        self.finish('ALPHA', 't1')
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        self.start('BETA')
+        index.write_text(current)
+        self.tui.send(b'/reload\r')
+        self.tui.expect('Reloaded')
+        listed = self.listed()
+        self.assertEqual({name: row[3] for name, row in listed.items()}, dict(Alpha='ended', Beta='running'))
+        resume = dict(resume=listed['Alpha'][0])
+        self.start('GAMMA', **resume)
+        script = self.core.records['t3']['argv'][1]
+        self.assertRegex(script, r'-resume-\d+-[0-9a-f]+\.sh$')
+        self.assertIn('PI_HERDR_AGENTS_SESSION=', Path(script).read_text())
+        self.finish('BETA', 't2')
+        wait(lambda: self.reports('REPORT_BETA'), 'the report of the old worker')
+        self.finish('GAMMA', 't3')
+        wait(lambda: 'REPORT_GAMMA' in str(self.last()['messages']), 'the report of the resumed worker')
+        self.once('ALPHA', 'BETA', 'GAMMA')
+        self.start('DELTA', **resume)  # The Lead controls such a worker like any other.
+        [ended] = self.ask(('subagent_cancel', {'id': self.listed()['Delta'][0]}))
+        self.assertIn('exit is confirmed', ended)
+        wait(lambda: self.reports('cancelled'), 'the cancelled result')
+        self.assertEqual(self.listed()['Delta'][3], 'ended')
+
+    def left(self, path):
+        """Processes of the worker with this session."""
+        found = []
+        for environ in Path('/proc').glob('[0-9]*/environ'):
+            try:
+                found += [environ] if f'PI_SUBAGENT_SESSION={path}\0'.encode() in environ.read_bytes() else []
+            except OSError:
+                pass  # Gone.
+        return found
+
+    def test_worker_blocked_at_startup(self):
+        self.lead()
+        self.start('ALPHA')
+        self.finish('ALPHA', 't1')
+        wait(lambda: self.reports('REPORT_ALPHA'), 'the report')
+        ident, _, _, _, path = self.listed()['Alpha']
+        name = 'PI_HERDR_AGENTS_SESSION='
+        cases = [('BETA', {}, name + '/another', 'Wrong worker identity'),
+                 ('GAMMA', dict(resume=ident), 'UNUSED=', 'Invalid role record, workspace or worker identity')]
+        for number, (task, extra, change, reason) in enumerate(cases, 2):
+            with self.subTest(task=task):
+                self.core.rewrite = lambda script: script.replace(name, change)
+                [result] = self.ask(self.launch(task, **extra))
+                self.assertIn('resumed' if extra else 'launched', result)
+                wait(lambda: f't{number}' in self.core.removed, lambda: 'end of ' + self.core.terminals[f't{number}'].text())
+                wait(lambda: reason in str(self.last()['messages']), 'a turn with the reason')
+                self.quiet()
+                self.assertEqual(self.reports('Role blocked: '), number - 1)
+                self.assertEqual(self.reports(reason), 1)
+                row = self.listed()[task.title()]
+                self.assertEqual(row[3], 'ended')
+                self.assertEqual(self.left(row[4]), [])
+                self.assertFalse(Path(row[4] + '.exit').exists())
+        self.assertNotIn('BETA', self.f.s.working)
+        # The same session still opens afterwards.
+        self.core.rewrite = str
+        self.start('DELTA', resume=ident)
+        self.finish('DELTA', 't4')
+        wait(lambda: self.reports('REPORT_DELTA'), 'the report')
+
+    def test_later_block_keeps_the_worker_open(self):
+        self.lead()
+        self.start('ALPHA')
+        worker, saved = self.core.terminals['t1'], self.rules.read_text()
+        worker.send(b'\x1b')
+        worker.expect('aborted')
+        data = json.loads(saved)
+        data['permission']['ls'] = 'deny'
+        self.rules.write_text(json.dumps(data))
+        worker.send(b'/reload\r')
+        worker.expect('Role blocked')
+        time.sleep(2)
+        self.rules.write_text(saved)
+        self.assertIsNone(worker.proc.poll())
+        self.assertEqual(self.core.removed, [])
+        self.assertEqual(self.reports('Role blocked'), 0)
+        row = self.listed()['Alpha']
+        self.assertNotEqual(row[3], 'ended')
+        self.assertTrue(self.left(row[4]))
 
     def test_rpc_abort_delivers_once(self):
         # An attached client's abort leaves the queue alone, so Pi itself brings the report.
